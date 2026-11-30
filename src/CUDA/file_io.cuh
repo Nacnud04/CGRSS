@@ -111,6 +111,7 @@ struct SimulationParameters {
     // processing parameters
     bool convolution;
     bool convolution_linear;
+    bool coh_inc_output; // toggle output separated into a coherent and incoherent component.
     bool specular;
     bool lossless;
     bool incoherent = false;

@@ -592,6 +592,27 @@ int main(int argc, const char* argv[])
     genTransmitSignal(d_refr_chirp, par, 0, 2);
 
 
+    // --- COHERENT / INCOHERENT OUTPUT BUFFERS (only used if par.coh_inc_output) ---
+    float* d_refl_chirp2 = nullptr;                 // chirp^2 (power kernel for surface)
+    cuFloatComplex* d_refl_pow  = nullptr;          // per-facet power entries
+    cuFloatComplex* d_PSurfInc  = nullptr;          // surface power trace
+    cuFloatComplex* d_refl_inc  = nullptr;          // surface incoherent power (range compressed)
+    cuFloatComplex* d_refr_inc  = nullptr;          // subsurface incoherent power (sum over targets)
+    if (par.coh_inc_output) {
+        std::cout << "Output: coherent (col 1) and incoherent (col 2) power" << std::endl;
+        cudaDeviceSynchronize(); // make sure the chirp has been generated
+        cudaMalloc((void**)&d_refl_chirp2, paddedNr * sizeof(float));
+        cudaMemcpy(d_refl_chirp2, d_refl_chirp, paddedNr * sizeof(float), cudaMemcpyDeviceToDevice);
+        squareReal<<<(paddedNr + blockSize - 1) / blockSize, blockSize>>>(d_refl_chirp2, paddedNr);
+        cudaMalloc((void**)&d_refl_pow, 2 * nfacets * sizeof(cuFloatComplex));
+        cudaMemset(d_refl_pow, 0, 2 * nfacets * sizeof(cuFloatComplex));
+        cudaMalloc((void**)&d_PSurfInc, par.nr * sizeof(cuFloatComplex));
+        cudaMalloc((void**)&d_refl_inc, par.nr * sizeof(cuFloatComplex));
+        cudaMalloc((void**)&d_refr_inc, par.nr * sizeof(cuFloatComplex));
+    }
+
+
+
     // Wipe write direcory
     // this happens at the last minute as in case we cancel a process before
     // the main simulation begins not all data is lost
@@ -642,6 +663,9 @@ int main(int argc, const char* argv[])
         // not accumulate across iterations.
         cudaMemset(d_refl_sig, 0, par.nr * sizeof(cuFloatComplex));
         cudaMemset(d_refr_sig, 0, par.nr * sizeof(cuFloatComplex));
+        if (par.coh_inc_output) {
+            cudaMemset(d_refr_inc, 0, par.nr * sizeof(cuFloatComplex));
+        }
         // d_sig is fully overwritten by combineRadarSignals, so clearing it is
         // optional; this is left out for slightly better performance.
 
@@ -734,6 +758,19 @@ int main(int argc, const char* argv[])
         convolvePhasorChirpLinear(d_PSurf, d_refl_chirp, d_refl_sig, par.nr, par, argv, is, 0);
         checkCUDAError("convolvePhasorChirpLinear Reflected process");
 
+        // incoherent surface power: sum over facets of |facet return|^2
+        // (same binning and convolution as above, but on power with chirp^2)
+        if (par.coh_inc_output) {
+            phasorsToPower<<<numBlocks, blockSize>>>(d_refl_pow, d_refl_phasor, valid_facets);
+            genPhasorTrace(d_PSurfInc, d_refl_rbs, d_refl_pow, 2 * valid_facets, par.nr);
+            if (par.disable_surface) {
+                cudaMemsetAsync(d_PSurfInc, 0, par.nr * sizeof(cuFloatComplex));
+            }
+            // it = 99 only keeps debug file names from colliding with the coherent call
+            convolvePhasorChirpLinear(d_PSurfInc, d_refl_chirp2, d_refl_inc, par.nr, par, argv, is, 99);
+            checkCUDAError("incoherent surface power process");
+        }
+
         if (ntargets > 0) {
 
             // limit targets to just within aperture
@@ -813,6 +850,14 @@ int main(int argc, const char* argv[])
 
             addComplexArrays<<<(par.nr + blockSize - 1) / blockSize, blockSize, 0, st>>>(
                 d_refr_sig, d_refr_temp[s], par.nr);
+
+            if (par.coh_inc_output) {
+                // this target's range-compressed field -> power, added to the incoherent sum
+                addPowerArrays<<<(par.nr + blockSize - 1) / blockSize, blockSize, 0, st>>>(
+                    d_refr_inc, d_refr_temp[s], par.nr);
+            }
+
+            
         }
 
         for (int s = 0; s < Nstreams; s++) {
@@ -822,7 +867,14 @@ int main(int argc, const char* argv[])
 
         
         // --- COMBINE INTO OUTPUT SIGNAL AND EXPORT ---
-        combineRadarSignals<<<(par.nr + blockSize - 1) / blockSize, blockSize>>>(d_refl_sig, d_refr_sig, d_sig, par.nr);
+        if (par.coh_inc_output) {
+            // d_sig = (P_coherent, P_incoherent); written by saveSignalToFile as two columns
+            combineCohInc<<<(par.nr + blockSize - 1) / blockSize, blockSize>>>(d_refl_sig, d_refr_sig,
+                                                                               d_refl_inc, d_refr_inc,
+                                                                               d_sig, par.nr);
+        } else {
+            combineRadarSignals<<<(par.nr + blockSize - 1) / blockSize, blockSize>>>(d_refl_sig, d_refr_sig, d_sig, par.nr);
+        }
         checkCUDAError("combineRadarSignals kernel");
 
         // Wait for the GPU to finish
@@ -882,6 +934,11 @@ int main(int argc, const char* argv[])
     cudaFree(d_refr_sig);
     cudaFree(d_sig);
     cudaFree(d_refr_temp);
+
+    if (par.coh_inc_output) {
+        cudaFree(d_refl_chirp2); cudaFree(d_refl_pow); cudaFree(d_PSurfInc);
+        cudaFree(d_refl_inc); cudaFree(d_refr_inc);
+    }
 
     return 0;
 }
