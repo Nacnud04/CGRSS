@@ -51,7 +51,7 @@ origin_y         = -1 * domain_size_y / 2
 origin           = (origin_x, origin_y)
 
 # facet size [m]
-facet_size       = 5.0
+facet_size       = 5
 Nfct_x           = int(domain_size_x / facet_size)
 Nfct_y           = int(domain_size_y / facet_size)
 Nfct             = Nfct_x * Nfct_y
@@ -96,7 +96,7 @@ ridge_profile = (
     ridge_height * np.exp(-0.5 * ((XX - x2) / sigma)**2)
 )
 
-ZZ = ZZ + ridge_profile * 0
+ZZ = ZZ + ridge_profile
 
 #plt.imshow(ZZ, extent=(origin_x, origin_x + domain_size_x, origin_y, origin_y + domain_size_y), origin="lower", cmap="terrain")
 #plt.colorbar(label="Height [m]")
@@ -105,7 +105,7 @@ ZZ = ZZ + ridge_profile * 0
 
 # --- MAKE SUBSURFACE FISSURE ---
 
-target_size = 200
+target_size = 50
 
 frac_TPL = TPLStable(dim=1, hurst=0.5, len_scale=4000, var=50000)
 nSml = SRF(frac_TPL, mean=0.0, seed=rough_seed+1)
@@ -132,6 +132,7 @@ n_hat[:, 2] = -dx_dz / norms   # z
 # midpoint locations of each facet
 x_mid = 0.5 * (fracture_path[:-1] + fracture_path[1:])
 z_mid = 0.5 * (frac_depths[:-1] + frac_depths[1:])
+
 """
 # draw short normal "hairs" in x-z projection
 hair_len = 200.0  # meters
@@ -309,7 +310,7 @@ with open(facet_file, 'w') as f:
 # --- EXPORT TO OBJ FILE ---
 
 print(XX.shape)
-
+"""
 filename = "ridge_terrain.obj"
 with open(filename, 'w') as f:
     f.write("# Ridge terrain simulation domain\n")
@@ -330,4 +331,4 @@ with open(filename, 'w') as f:
             v3 = (j + 1) * Nfct_x + (i + 1) + 1
             v4 = (j + 1) * Nfct_x + i + 1
             f.write(f"f {v1} {v2} {v3}\n")
-            f.write(f"f {v1} {v3} {v4}\n")
+            f.write(f"f {v1} {v3} {v4}\n")"""

@@ -8,7 +8,7 @@ python code/params.py
 
 printf "\n===============================================\n"
 printf "Simulate\n"
-../../src/CUDA/sim inputs/params.json inputs/facets.fct inputs/fracture_plane.txt radargram/
+../../src/CUDA/sim inputs/params.json inputs/facets.fct inputs/targets.txt radargram/
 
 printf "\n===============================================\n"
 printf "Compile and focus output\n"
