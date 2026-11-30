@@ -13,6 +13,15 @@ print(f"Radargram shape: {rdrgrm.shape}")
 
 rdrgrm_dB = 20 * np.log10(np.abs(rdrgrm))
 
+#np.save("SubsurfOnly.npy", rdrgrm_dB)
+np.save("SurfOnly.npy", rdrgrm_dB)
+
+# load and move to linear
+SubsurfOnly = 10 ** (0.05 * np.load("SubsurfOnly.npy"))
+SurfOnly    = 10 ** (0.05 * np.load("SurfOnly.npy"))
+
+rdrgrm_dB = 20 * np.log10(SubsurfOnly + SurfOnly)
+
 range_to_surface = 25
 dielectric = np.sqrt(3.15)
 rx_start = (params['rx_window_offset_m'] / 1e3) - range_to_surface
@@ -59,16 +68,16 @@ fig, (ax1, ax2) = plt.subplots(
     )
 
 # left: radargram
-vmin = -260
-vmax = -220
+vmin = -250
+vmax = -200
 im = ax1.imshow(rdrgrm_dB, aspect="auto", extent=extent, vmin=vmin, vmax=vmax)
 fig.colorbar(im, ax=ax1, label="Power [dB]")
 ax1.set_xlabel("Corrected Range [km]")
 ax1.set_ylabel("Azimuth [km]")
 
 # right: fracture profile
-facet_len = 200.0
-hair_len = 100.0
+facet_len = 50.0
+hair_len = 10.0
 zscl = -1e-3
 xscl = 1e-3
 for i, (xm, zm, nxi, nzi) in enumerate(zip(x_f, z_f, nx_f, nz_f)):

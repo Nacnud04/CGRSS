@@ -22,14 +22,17 @@ sourcepar = {
     "sy":                       0,   # source y location       [m]
     "sz":                    25e3,   # source z location       [m]
     "sdx":                     20,   # source x discretization [m]
-    "sx0":                   -10e3,   # source x origin         [m]
+    "sx0":                  -10e3,   # source x origin         [m]
     "ns":                    1000,   # source count            [.]
-    "aperture":                70,   # processing aperture     [deg]
+    "aperture":                60,   # processing aperture     [deg]
 }
 
 otherpar = {
     "lossless": False,
-    "disable_surface": False
+    "fresnel": True,
+    "disable_surface": False,
+    "target_size": 50.0,
+    "chirp_window": "nuttall",
 }
 
 params = pg.gen_params("REASON_VHF", "planetary_ice", domainpar, recpar, sourcepar, par=otherpar)

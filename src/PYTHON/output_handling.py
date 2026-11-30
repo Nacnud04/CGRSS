@@ -59,10 +59,12 @@ def load_params(param_path, target_path, source_path=None):
     if len(targets.shape) > 1:
         print(f"Multiple targets detected. Just using the first")
         targets = targets[0]
-
-    params['tx'] = targets[0]
-    params['ty'] = targets[1]
-    params['tz'] = targets[2]
+    try:
+        params['tx'] = targets[0]
+        params['ty'] = targets[1]
+        params['tz'] = targets[2]
+    except IndexError:
+        print("No targets found")
 
     if source_path:
         # load source path and count number of sources
