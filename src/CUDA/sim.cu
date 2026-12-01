@@ -21,6 +21,9 @@
  ******************************************************************************/
 
 #include "sim.cuh"
+#include <fstream>
+#include <string>
+#include <vector>
 
 // some macros 
 #define uChar unsigned char
@@ -203,8 +206,30 @@ int main(int argc, const char* argv[])
 
     // first open facet file
     const char* filename;
-    filename = argv[2];
-    std::cout << "Using facet file:     " << argv[2] << std::endl;
+
+    // Facet input. Normally one .fct file. With coherent_incoherent_output the
+    // argument is instead a text file listing one .fct path per line: an ensemble
+    // of statistically equivalent surface realizations (same grid, same facet count).
+    std::vector<std::string> facetFiles;
+    if (par.coh_inc_output) {
+        checkFileExists(argv[2]);
+        std::ifstream lst(argv[2]);
+        std::string line;
+        while (std::getline(lst, line)) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
+            if (!line.empty()) facetFiles.push_back(line);
+        }
+        if (facetFiles.size() < 2) {
+            std::cerr << "ERROR: coherent_incoherent_output needs a list of >= 2 facet files in " << argv[2] << std::endl;
+            exit(1);
+        }
+        std::cout << "Using facet list:     " << argv[2] << " (" << facetFiles.size() << " realizations)" << std::endl;
+    } else {
+        facetFiles.push_back(argv[2]);
+        std::cout << "Using facet file:     " << argv[2] << std::endl;
+    }
+    const int nReal = (int)facetFiles.size();
+    filename = facetFiles[0].c_str();
 
     // load file and count facets
     checkFileExists(filename);
@@ -213,18 +238,22 @@ int main(int argc, const char* argv[])
     std::cout << "Found " << totFacets << " in " << filename << std::endl;
 
     // allocate host memory for facet arrays
-    float *h_fx = (float*)malloc(totFacets * sizeof(float));
-    float *h_fy = (float*)malloc(totFacets * sizeof(float));
-    float *h_fz = (float*)malloc(totFacets * sizeof(float));
-    float *h_fnx = (float*)malloc(totFacets * sizeof(float));
-    float *h_fny = (float*)malloc(totFacets * sizeof(float));
-    float *h_fnz = (float*)malloc(totFacets * sizeof(float));
-    float *h_fux = (float*)malloc(totFacets * sizeof(float));
-    float *h_fuy = (float*)malloc(totFacets * sizeof(float));
-    float *h_fuz = (float*)malloc(totFacets * sizeof(float));
-    float *h_fvx = (float*)malloc(totFacets * sizeof(float));
-    float *h_fvy = (float*)malloc(totFacets * sizeof(float));
-    float *h_fvz = (float*)malloc(totFacets * sizeof(float));
+    // one contiguous block of 12 arrays per surface realization; realization 0
+    // is what the original h_f* pointers refer to
+    std::vector<float*> h_blk(nReal);
+    for (int r = 0; r < nReal; r++) h_blk[r] = (float*)malloc(12 * (size_t)totFacets * sizeof(float));
+    float *h_fx  = h_blk[0] + 0  * (size_t)totFacets;
+    float *h_fy  = h_blk[0] + 1  * (size_t)totFacets;
+    float *h_fz  = h_blk[0] + 2  * (size_t)totFacets;
+    float *h_fnx = h_blk[0] + 3  * (size_t)totFacets;
+    float *h_fny = h_blk[0] + 4  * (size_t)totFacets;
+    float *h_fnz = h_blk[0] + 5  * (size_t)totFacets;
+    float *h_fux = h_blk[0] + 6  * (size_t)totFacets;
+    float *h_fuy = h_blk[0] + 7  * (size_t)totFacets;
+    float *h_fuz = h_blk[0] + 8  * (size_t)totFacets;
+    float *h_fvx = h_blk[0] + 9  * (size_t)totFacets;
+    float *h_fvy = h_blk[0] + 10 * (size_t)totFacets;
+    float *h_fvz = h_blk[0] + 11 * (size_t)totFacets;
 
     startTimer();
 
@@ -235,6 +264,21 @@ int main(int argc, const char* argv[])
                   h_fvx, h_fvy, h_fvz);
 
     reportTime("Loading facets and their bases");
+
+    // load the remaining surface realizations (ensemble mode)
+    for (int r = 1; r < nReal; r++) {
+        checkFileExists(facetFiles[r].c_str());
+        FILE *fr = fopen(facetFiles[r].c_str(), "r");
+        if (count_lines(fr) != totFacets) {
+            std::cerr << "ERROR: " << facetFiles[r] << " does not have " << totFacets << " facets" << std::endl;
+            exit(1);
+        }
+        float* b = h_blk[r];
+        const size_t T = totFacets;
+        loadFacetFile(fr, totFacets, b, b + T, b + 2*T, b + 3*T, b + 4*T, b + 5*T,
+                      b + 6*T, b + 7*T, b + 8*T, b + 9*T, b + 10*T, b + 11*T);
+        fclose(fr);
+    }
 
     // estimate the number of illuminated facets
     int nfacets;
@@ -591,26 +635,26 @@ int main(int argc, const char* argv[])
 
     genTransmitSignal(d_refr_chirp, par, 0, 2);
 
-
-    // --- COHERENT / INCOHERENT OUTPUT BUFFERS (only used if par.coh_inc_output) ---
-    float* d_refl_chirp2 = nullptr;                 // chirp^2 (power kernel for surface)
-    cuFloatComplex* d_refl_pow  = nullptr;          // per-facet power entries
-    cuFloatComplex* d_PSurfInc  = nullptr;          // surface power trace
-    cuFloatComplex* d_refl_inc  = nullptr;          // surface incoherent power (range compressed)
-    cuFloatComplex* d_refr_inc  = nullptr;          // subsurface incoherent power (sum over targets)
+    // --- ENSEMBLE (COHERENT / INCOHERENT) SETUP ---
+    // running moments over surface realizations, per range bin
+    double2* d_sumE = nullptr;
+    double*  d_sumP = nullptr;
     if (par.coh_inc_output) {
-        std::cout << "Output: coherent (col 1) and incoherent (col 2) power" << std::endl;
-        cudaDeviceSynchronize(); // make sure the chirp has been generated
-        cudaMalloc((void**)&d_refl_chirp2, paddedNr * sizeof(float));
-        cudaMemcpy(d_refl_chirp2, d_refl_chirp, paddedNr * sizeof(float), cudaMemcpyDeviceToDevice);
-        squareReal<<<(paddedNr + blockSize - 1) / blockSize, blockSize>>>(d_refl_chirp2, paddedNr);
-        cudaMalloc((void**)&d_refl_pow, 2 * nfacets * sizeof(cuFloatComplex));
-        cudaMemset(d_refl_pow, 0, 2 * nfacets * sizeof(cuFloatComplex));
-        cudaMalloc((void**)&d_PSurfInc, par.nr * sizeof(cuFloatComplex));
-        cudaMalloc((void**)&d_refl_inc, par.nr * sizeof(cuFloatComplex));
-        cudaMalloc((void**)&d_refr_inc, par.nr * sizeof(cuFloatComplex));
+        std::cout << "Output: coherent (col 1) and incoherent (col 2) power from "
+                  << nReal << " surface realizations" << std::endl;
+        cudaMalloc((void**)&d_sumE, par.nr * sizeof(double2));
+        cudaMalloc((void**)&d_sumP, par.nr * sizeof(double));
     }
 
+    // copy surface realization r from host to the full-facet device arrays
+    auto uploadFacets = [&](int r) {
+        float* dst[12] = {d_Ffx, d_Ffy, d_Ffz, d_Ffnx, d_Ffny, d_Ffnz,
+                          d_Ffux, d_Ffuy, d_Ffuz, d_Ffvx, d_Ffvy, d_Ffvz};
+        for (int k = 0; k < 12; k++) {
+            cudaMemcpy(dst[k], h_blk[r] + (size_t)k * totFacets,
+                       totFacets * sizeof(float), cudaMemcpyHostToDevice);
+        }
+    };
 
 
     // Wipe write direcory
@@ -657,15 +701,23 @@ int main(int argc, const char* argv[])
 
         startTimer();
 
+        // --- LOOP OVER SURFACE REALIZATIONS ---
+        // (a single pass using the already-uploaded surface unless coh_inc_output is set)
+        if (par.coh_inc_output) {
+            cudaMemset(d_sumE, 0, par.nr * sizeof(double2));
+            cudaMemset(d_sumP, 0, par.nr * sizeof(double));
+        }
+        int nUsed = 0;
+        const int nLoop = par.coh_inc_output ? nReal : 1;
+        for (int ireal = 0; ireal < nLoop; ireal++) {
+        if (par.coh_inc_output) uploadFacets(ireal);
+
         // --- CLEAR PER-SOURCE ACCUMULATION BUFFERS ---
         // refl_sig and refr_sig are accumulated into with atomicAdd inside
         // the kernels. They must be cleared before each source so traces do
         // not accumulate across iterations.
         cudaMemset(d_refl_sig, 0, par.nr * sizeof(cuFloatComplex));
         cudaMemset(d_refr_sig, 0, par.nr * sizeof(cuFloatComplex));
-        if (par.coh_inc_output) {
-            cudaMemset(d_refr_inc, 0, par.nr * sizeof(cuFloatComplex));
-        }
         // d_sig is fully overwritten by combineRadarSignals, so clearing it is
         // optional; this is left out for slightly better performance.
 
@@ -758,19 +810,6 @@ int main(int argc, const char* argv[])
         convolvePhasorChirpLinear(d_PSurf, d_refl_chirp, d_refl_sig, par.nr, par, argv, is, 0);
         checkCUDAError("convolvePhasorChirpLinear Reflected process");
 
-        // incoherent surface power: sum over facets of |facet return|^2
-        // (same binning and convolution as above, but on power with chirp^2)
-        if (par.coh_inc_output) {
-            phasorsToPower<<<numBlocks, blockSize>>>(d_refl_pow, d_refl_phasor, valid_facets);
-            genPhasorTrace(d_PSurfInc, d_refl_rbs, d_refl_pow, 2 * valid_facets, par.nr);
-            if (par.disable_surface) {
-                cudaMemsetAsync(d_PSurfInc, 0, par.nr * sizeof(cuFloatComplex));
-            }
-            // it = 99 only keeps debug file names from colliding with the coherent call
-            convolvePhasorChirpLinear(d_PSurfInc, d_refl_chirp2, d_refl_inc, par.nr, par, argv, is, 99);
-            checkCUDAError("incoherent surface power process");
-        }
-
         if (ntargets > 0) {
 
             // limit targets to just within aperture
@@ -850,14 +889,6 @@ int main(int argc, const char* argv[])
 
             addComplexArrays<<<(par.nr + blockSize - 1) / blockSize, blockSize, 0, st>>>(
                 d_refr_sig, d_refr_temp[s], par.nr);
-
-            if (par.coh_inc_output) {
-                // this target's range-compressed field -> power, added to the incoherent sum
-                addPowerArrays<<<(par.nr + blockSize - 1) / blockSize, blockSize, 0, st>>>(
-                    d_refr_inc, d_refr_temp[s], par.nr);
-            }
-
-            
         }
 
         for (int s = 0; s < Nstreams; s++) {
@@ -866,12 +897,23 @@ int main(int argc, const char* argv[])
 
 
         
+        // --- ACCUMULATE THIS REALIZATION ---
+        if (par.coh_inc_output) {
+            accumEnsemble<<<(par.nr + blockSize - 1) / blockSize, blockSize>>>(d_refl_sig, d_refr_sig,
+                                                                               d_sumE, d_sumP, par.nr);
+            checkCUDAError("accumEnsemble kernel");
+            cudaDeviceSynchronize();
+        }
+        nUsed++;
+        } // end loop over surface realizations
+
+        // nothing illuminated for this source: skip it (as before)
+        if (nUsed == 0) continue;
+
         // --- COMBINE INTO OUTPUT SIGNAL AND EXPORT ---
         if (par.coh_inc_output) {
             // d_sig = (P_coherent, P_incoherent); written by saveSignalToFile as two columns
-            combineCohInc<<<(par.nr + blockSize - 1) / blockSize, blockSize>>>(d_refl_sig, d_refr_sig,
-                                                                               d_refl_inc, d_refr_inc,
-                                                                               d_sig, par.nr);
+            finalizeCohInc<<<(par.nr + blockSize - 1) / blockSize, blockSize>>>(d_sumE, d_sumP, d_sig, par.nr, nUsed);
         } else {
             combineRadarSignals<<<(par.nr + blockSize - 1) / blockSize, blockSize>>>(d_refl_sig, d_refr_sig, d_sig, par.nr);
         }
@@ -934,11 +976,7 @@ int main(int argc, const char* argv[])
     cudaFree(d_refr_sig);
     cudaFree(d_sig);
     cudaFree(d_refr_temp);
-
-    if (par.coh_inc_output) {
-        cudaFree(d_refl_chirp2); cudaFree(d_refl_pow); cudaFree(d_PSurfInc);
-        cudaFree(d_refl_inc); cudaFree(d_refr_inc);
-    }
+    if (par.coh_inc_output) { cudaFree(d_sumE); cudaFree(d_sumP); }
 
     return 0;
 }

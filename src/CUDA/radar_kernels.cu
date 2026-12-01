@@ -290,56 +290,46 @@ __global__ void addComplexArrays(cuFloatComplex* dest, const cuFloatComplex* src
 
 
 // ---------------------------------------------------------------------------
-// Coherent / incoherent output support
+// Coherent / incoherent output: ensemble moments over surface realizations
+//   coherent   = |<E>|^2          (power of the ensemble-mean field)
+//   incoherent = <|E - <E>|^2>    (ensemble variance of the field)
 // ---------------------------------------------------------------------------
 
-// d[i] = d[i]^2 (real array, in place). Turns the range-compression chirp into
-// a power kernel, so that conv(power trace, chirp^2) = sum_i |a_i * chirp|^2.
-__global__ void squareReal(float* d, int n) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) d[i] *= d[i];
-}
-
-// Convert the two (bin, bin+1) amplitude phasors of each facet into two power
-// entries (real, stored in .x). The facet power (m0+m1)^2 is split between the
-// two bins in the same ratio as the amplitude weights, so it is conserved for
-// any fractional bin position. Phase is discarded: this is the power of an
-// individual scatterer.
-__global__ void phasorsToPower(cuFloatComplex* d_pow, const cuFloatComplex* d_ph, int nfacets) {
-    int id = blockIdx.x * blockDim.x + threadIdx.x;
-    if (id < nfacets) {
-        float m0 = cuCabsf(d_ph[2 * id]);
-        float m1 = cuCabsf(d_ph[2 * id + 1]);
-        float m  = m0 + m1;
-        d_pow[2 * id]     = make_cuFloatComplex(m0 * m, 0.0f);
-        d_pow[2 * id + 1] = make_cuFloatComplex(m1 * m, 0.0f);
-    }
-}
-
-// Elementwise: dest.x += |src|^2  (incoherent / power addition of one scatterer)
-__global__ void addPowerArrays(cuFloatComplex* dest, const cuFloatComplex* src, int N) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < N) {
-        atomicAdd(&dest[i].x, src[i].x * src[i].x + src[i].y * src[i].y);
-    }
-}
-
-// Final output: out.x = coherent power, out.y = incoherent power
-//   P_total = |sum of all scatterer fields|^2   (what the sim returned before)
-//   P_inc   = sum of |individual scatterer field|^2
-//   P_coh   = P_total - P_inc  (interference / cross terms)
-__global__ void combineCohInc(const cuFloatComplex* refl_sig, const cuFloatComplex* refr_sig,
-                              const cuFloatComplex* refl_inc, const cuFloatComplex* refr_inc,
-                              cuFloatComplex* out, int nr) {
+// add one realization's complex echo E into the running moments sum(E), sum(|E|^2)
+__global__ void accumEnsemble(const cuFloatComplex* refl_sig, const cuFloatComplex* refr_sig,
+                              double2* sumE, double* sumP, int nr) {
     int ir = blockIdx.x * blockDim.x + threadIdx.x;
     if (ir < nr) {
-        float re = refl_sig[ir].x + refr_sig[ir].x;
-        float im = refl_sig[ir].y + refr_sig[ir].y;
-        float P_tot = re * re + im * im;
-        float P_inc = refl_inc[ir].x + refr_inc[ir].x;
-        out[ir] = make_cuFloatComplex(P_tot - P_inc, P_inc);
+        double re = (double)refl_sig[ir].x + (double)refr_sig[ir].x;
+        double im = (double)refl_sig[ir].y + (double)refr_sig[ir].y;
+        sumE[ir].x += re;
+        sumE[ir].y += im;
+        sumP[ir]   += re * re + im * im;
     }
 }
+
+// out.x = coherent power, out.y = incoherent power (unbiased for R realizations)
+//   Pinc = (<|E|^2> - |<E>|^2) * R/(R-1)         (sample variance)
+//   Pcoh = <|E|^2> - Pinc = (R|<E>|^2 - <|E|^2>)/(R-1)
+// Pcoh + Pinc = <|E|^2> (mean total power). Pcoh can be slightly negative where
+// the true coherent power is below the estimator noise floor (~Pinc/sqrt(R)).
+__global__ void finalizeCohInc(const double2* sumE, const double* sumP,
+                               cuFloatComplex* out, int nr, int R) {
+    int ir = blockIdx.x * blockDim.x + threadIdx.x;
+    if (ir < nr) {
+        double mr = sumE[ir].x / R;
+        double mi = sumE[ir].y / R;
+        double Pt = sumP[ir] / R;
+        double Pm = mr * mr + mi * mi;
+        if (R < 2) {
+            out[ir] = make_cuFloatComplex((float)Pt, 0.0f);
+        } else {
+            double Pinc = (Pt - Pm) * R / (R - 1.0);
+            out[ir] = make_cuFloatComplex((float)(Pt - Pinc), (float)Pinc);
+        }
+    }
+}
+
 
 
 void convolvePhasorChirp(cuFloatComplex* d_phasorTrace, float* d_chirp, 
