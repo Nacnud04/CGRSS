@@ -80,6 +80,8 @@ def gen_params(platform, media, domainpar, recpar, sourcepar, par=None):
     elif type(platform) is dict:
         for k in platform.keys():
             pars[k] = platform[k]
+    else:
+        print(f"Platform input {platform} of type {type(platform)} not recognized. Please input a string or a dictionary.")
     
     # add media parameters
     if media == "planetary_ice":
