@@ -182,6 +182,9 @@ __host__ SimulationParameters parseSimulationParameters(const std::string& filen
     params.disable_surface = j.value("disable_surface", false);
     params.fresnel = j.value("fresnel", false); // restrict processing domain to fresnel zone?
 
+    // enable split of output into a coherent and incoherent power
+    params.coh_inc_output = j.value("coherent_incoherent_output", false); // write [P_coh P_inc] instead of [Re Im]
+
     // debug parameters
     params.debug_surface = j.value("debug_surface", false);
 

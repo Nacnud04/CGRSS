@@ -41,30 +41,47 @@ def gen_params(platform, media, domainpar, recpar, sourcepar, par=None):
     # low level params
     pars["buff"] = 1.1
 
-    # add instrument parameters
-    if platform == "REASON_VHF":
-        pars["power"] = 100
-        pars["frequency"] = 60e6
-        pars["bandwidth"] = 10e6
-        pars["surface_gain"] = 7.3
-        pars["subsurface_gain"] = pars["surface_gain"]
-        pars["polarization"] = "HH"
-    elif platform == "REASON_HF":
-        pars["power"] = 100
-        pars["frequency"] = 9e6
-        pars["bandwidth"] = 1e6
-        pars["surface_gain"] = 4.0
-        pars["subsurface_gain"] = pars["surface_gain"]
-        pars["polarization"] = "HH"
-    elif platform == "1MHz":
-        pars["power"] = 100
-        pars["frequency"] = 1e6
-        pars["bandwidth"] = 1e5
-        pars["surface_gain"] = 4.0
-        pars["subsurface_gain"] = pars["surface_gain"]
-        pars["polarization"] = "HH"
+    # add instrument parameters if an instrument is specified
+    if type(platform) is str:
+        # Europa Clipper REASON
+        if platform == "REASON_VHF":
+            pars["power"] = 100
+            pars["frequency"] = 60e6
+            pars["bandwidth"] = 10e6
+            pars["surface_gain"] = 7.3
+            pars["subsurface_gain"] = pars["surface_gain"]
+            pars["polarization"] = "HH"
+        elif platform == "REASON_HF":
+            pars["power"] = 100
+            pars["frequency"] = 9e6
+            pars["bandwidth"] = 1e6
+            pars["surface_gain"] = 4.0
+            pars["subsurface_gain"] = pars["surface_gain"]
+            pars["polarization"] = "HH"
+        # MRO SHARAD
+        # https://doi.org/10.1029/2006JE002745
+        elif platform == "SHARAD":
+            pars["power"] = 10
+            pars["frequency"] = 20e6
+            pars["bandwidth"] = 10e6
+            pars["surface_gain"] = 1.0
+            pars["subsurface_gain"] = pars["surface_gain"]
+            pars["polarization"] = "HH"
+        elif platform == "1MHz":
+            pars["power"] = 100
+            pars["frequency"] = 1e6
+            pars["bandwidth"] = 1e5
+            pars["surface_gain"] = 4.0
+            pars["subsurface_gain"] = pars["surface_gain"]
+            pars["polarization"] = "HH"
+        else:
+            raise ValueError(f"platform {platform} not recognized.")
+    # otherwise if it is a dict use the dict to update the parameters
+    elif type(platform) is dict:
+        for k in platform.keys():
+            pars[k] = platform[k]
     else:
-        raise ValueError(f"platform {platform} not recognized.")
+        print(f"Platform input {platform} of type {type(platform)} not recognized. Please input a string or a dictionary.")
     
     # add media parameters
     if media == "planetary_ice":

@@ -60,6 +60,13 @@ __global__ void genCenteredChirpPadded(float* d_chirp, float dr, int nr, int pad
 
 __global__ void addComplexArrays(cuFloatComplex* dest, const cuFloatComplex* src, int N);
 
+// coherent / incoherent output: ensemble moments over surface realizations
+__global__ void accumEnsemble(const cuFloatComplex* refl_sig, const cuFloatComplex* refr_sig,
+                              double2* sumE, double* sumP, int nr);
+
+__global__ void finalizeCohInc(const double2* sumE, const double* sumP,
+                               cuFloatComplex* out, int nr, int R);
+
 void convolvePhasorChirp(cuFloatComplex* d_phasorTrace, float* d_chirp, 
                          cuFloatComplex* d_sig, int nr);
 

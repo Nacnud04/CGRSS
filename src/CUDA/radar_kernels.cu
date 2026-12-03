@@ -289,6 +289,48 @@ __global__ void addComplexArrays(cuFloatComplex* dest, const cuFloatComplex* src
 }
 
 
+// ---------------------------------------------------------------------------
+// Coherent / incoherent output: ensemble moments over surface realizations
+//   coherent   = |<E>|^2          (power of the ensemble-mean field)
+//   incoherent = <|E - <E>|^2>    (ensemble variance of the field)
+// ---------------------------------------------------------------------------
+
+// add one realization's complex echo E into the running moments sum(E), sum(|E|^2)
+__global__ void accumEnsemble(const cuFloatComplex* refl_sig, const cuFloatComplex* refr_sig,
+                              double2* sumE, double* sumP, int nr) {
+    int ir = blockIdx.x * blockDim.x + threadIdx.x;
+    if (ir < nr) {
+        double re = (double)refl_sig[ir].x + (double)refr_sig[ir].x;
+        double im = (double)refl_sig[ir].y + (double)refr_sig[ir].y;
+        sumE[ir].x += re;
+        sumE[ir].y += im;
+        sumP[ir]   += re * re + im * im;
+    }
+}
+
+// out.x = coherent power, out.y = incoherent power (unbiased for R realizations)
+//   Pinc = (<|E|^2> - |<E>|^2) * R/(R-1)         (sample variance)
+//   Pcoh = <|E|^2> - Pinc = (R|<E>|^2 - <|E|^2>)/(R-1)
+// Pcoh + Pinc = <|E|^2> (mean total power). Pcoh can be slightly negative where
+// the true coherent power is below the estimator noise floor (~Pinc/sqrt(R)).
+__global__ void finalizeCohInc(const double2* sumE, const double* sumP,
+                               cuFloatComplex* out, int nr, int R) {
+    int ir = blockIdx.x * blockDim.x + threadIdx.x;
+    if (ir < nr) {
+        double mr = sumE[ir].x / R;
+        double mi = sumE[ir].y / R;
+        double Pt = sumP[ir] / R;
+        double Pm = mr * mr + mi * mi;
+        if (R < 2) {
+            out[ir] = make_cuFloatComplex((float)Pt, 0.0f);
+        } else {
+            double Pinc = (Pt - Pm) * R / (R - 1.0);
+            out[ir] = make_cuFloatComplex((float)(Pt - Pinc), (float)Pinc);
+        }
+    }
+}
+
+
 
 void convolvePhasorChirp(cuFloatComplex* d_phasorTrace, float* d_chirp, 
                          cuFloatComplex* d_sig, int nr) {

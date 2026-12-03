@@ -1,4 +1,4 @@
-# A Fast, Coherent, 3D Radar Sounder Simulator for Complex Subsurfaces at Planetary Scales
+# (CGRSS) Coherent GPU-enabled Radar Sounder Simulator
 
 A fast GPU-enabled radar simulator for modeling complex subsurfaces at planetary scales. Built with Europa Clipper's REASON instrument in mind, but works for any orbital radar sounder.
 
@@ -7,6 +7,25 @@ A fast GPU-enabled radar simulator for modeling complex subsurfaces at planetary
 This is a radar sounder simulator. It is designed for modeling the coherent response of any subsurface target within a planetary body. It is specifically designed for modeling km-scale cracks, brine, and ductile ice within the interior of Europa. As long as the altitude of the spacecraft is high enough such that the incoherent return is negligible, and there are no double-reflections this simulator should be able to model the signal.
 
 To achieve the above, the simulator makes significant assumptions about the nature of the received energy. In particular, we reduce computational cost compared to other planetary scale simulators by stating that the incoherent signal is at or below the noise floor, and there is insignificant energy radiating between scatterers or in the non-specular direction. This allows us to decrease the quantity of raypaths required when the domain size increases enabling rapid production of many subsurface instances, enabling problem adaptability, inversion and uncertainty quantification.
+
+## Citation
+
+If you use this code, please cite the repository. please cite it using the citation information in [`CITATION.cff`](CITATION.cff).
+
+On GitHub, select **Cite this repository** in the repository sidebar to copy a citation in APA or BibTeX format.
+
+### APA
+- Duncan Byrne. (2026). **(CGRSS) Coherent GPU-enabled Radar Sounder Simulator** v0.1.0 (Version v0.1.0) [Computer software]. Zenodo. https://doi.org/10.5281/zenodo.24762764
+
+### IEEE
+- Duncan Byrne, **(CGRSS) Coherent GPU-enabled Radar Sounder Simulator** v0.1.0. (Dec. 02, 2026). Zenodo. doi: 10.5281/zenodo.24762764.
+
+
+
+## Publications
+
+- Byrne, D., Schroeder, D. M., Haynes, M., Siegfried, M. R., & Peters, S. (2026, August). **A Rapid, Coherent, and Focusable Radar Sounder Simulator for Point Targets Beneath Complex Surfaces**. In IGARSS 2026-2026 IEEE International Geoscience and Remote Sensing Symposium (pp. 4479-4483). IEEE.
+
 
 ## Getting Started
 
@@ -95,10 +114,6 @@ The simulator has been tested against:
 - Europa Clipper REASON instrument parameters
 
 Performance: within 1 dB of expected results across all test cases.
-
-## Citation
-
-TBD
 
 ## Contributing
 
