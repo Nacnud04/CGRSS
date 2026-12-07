@@ -15,10 +15,9 @@ If you use this code, please cite the repository. please cite it using the citat
 On GitHub, select **Cite this repository** in the repository sidebar to copy a citation in APA or BibTeX format.
 
 ### APA
-- Duncan Byrne. (2026). **(CGRSS) Coherent GPU-enabled Radar Sounder Simulator** v0.1.0 (Version v0.1.0) [Computer software]. Zenodo. https://doi.org/10.5281/zenodo.24762764
-
+- Byrne, D., Peters, S., Haynes, M., Siegfried, M., & Schroeder, D. (2026). CGRSS (Coherent GPU-enabled Radar Sounder Simulator) (Version 0.1.0) [Computer software]. https://doi.org/10.5281/zenodo.24762764
 ### IEEE
-- Duncan Byrne, **(CGRSS) Coherent GPU-enabled Radar Sounder Simulator** v0.1.0. (Dec. 02, 2026). Zenodo. doi: 10.5281/zenodo.24762764.
+- D. Byrne, S. Peters, M. Haynes, M. Siegfried, and D. Schroeder, CGRSS (Coherent GPU-enabled Radar Sounder Simulator). 2026. doi: 10.5281/zenodo.24762764.
 
 
 
