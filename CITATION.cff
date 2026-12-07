@@ -10,10 +10,17 @@ authors:
   - given-names: "Sean"
     family-names: "Peters"
     orcid: "https://orcid.org/0000-0003-2527-8271"
+  - given-names: "Mark"
+    family-names: "Haynes"
+    orcid: "https://orcid.org/0000-0003-2119-2083"
+  - given-names: "Matthew"
+    family-names: "Siegfried"
+    orcid: "https://orcid.org/0000-0002-0868-4633"
+  - given-names: "Dustin"
+    family-names: "Schroeder"
+    orcid: "https://orcid.org/0000-0003-1916-3929"
 version: "0.1.0"
 date-released: "2026-12-03"
+doi: "10.5281/zenodo.24762764"
 repository-code: "https://github.com/Nacnud04/CGRSS"
 url: "https://github.com/Nacnud04/CGRSS"
-identifiers:
-  - type: doi
-    value: 10.5281/zenodo.24762764
