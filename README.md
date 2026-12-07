@@ -37,7 +37,7 @@ On GitHub, select **Cite this repository** in the repository sidebar to copy a c
 
 1. Clone the repository
 ```
-git clone https://github.com/Nacnud04/EuropaRaypaths.git
+git clone https://github.com/Nacnud04/CGRSS.git
 cd EuropaRaypaths
 ```
 
