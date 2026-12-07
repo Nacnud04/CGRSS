@@ -32,13 +32,14 @@ On GitHub, select **Cite this repository** in the repository sidebar to copy a c
 
 - NVIDIA GPU (CUDA capable)
 - Python 3.x
+- nlohmann/json
 
 ### Installation
 
 1. Clone the repository
 ```
 git clone https://github.com/Nacnud04/CGRSS.git
-cd EuropaRaypaths
+cd CGRSS
 ```
 
 2. Update your ~/.bashrc with your GPU setup:
@@ -46,9 +47,20 @@ cd EuropaRaypaths
 export nGPU={number of NVIDIA GPUs installed}
 ```
 
-3. Update compilation parameters:
+3. Compile using cmake:
 
-Go into `src/CUDA/compile.sh` and update simulation parameters based on system name.
+Go into `src/CUDA` and compile using CMake. This can be done with the following two lines:
+```
+cmake -S . -B build -DCMAKE_CUDA_ARCHITECTURES={CUDA ARCHITECTURE} {-DCGRSS_ALLOW_UNSUPPORTED_COMPILER=ON} {-DCGRSS_LINK_STDCXXFS=ON} {-DCMAKE_CUDA_HOST_COMPILER={SPECIFY g++ VERSION}}
+```
+A CUDA architecture must be specified. Other compilation parameters in brackets are optional.
+
+Then build as follows:
+```
+cmake --build build --parallel
+```
+
+The file `src/CUDA/compile.sh` contains tested build configurations for existing systems. 
 
 4. Run an example:
 
@@ -62,7 +74,7 @@ Most examples should have a `run.sh` to make things easy.
 Check the `examples/` directory for sample simulations. A simulation is run as follows:
 
 ```
-../../../src/CUDA/sim {INPUT_PARAMETERS.json} {FACET_GEOMETRY.fct} {TARGET_GEOMETRY.txt} {OUTPUT_DIRECTORY}
+build/sim {INPUT_PARAMETERS.json} {FACET_GEOMETRY.fct} {TARGET_GEOMETRY.txt} {OUTPUT_DIRECTORY}
 ```
 
 To understand how to construct each simulator input, refer to the `UNIT_TEST` examples. 
