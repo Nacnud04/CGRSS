@@ -1,5 +1,14 @@
 # Change Log
 
+## v0.1.2
+- Check argument count before accessing input parameters
+- Provided --help
+- Provided --version
+- Added clear descriptions of invalid or missing command line argument
+- Added nonzero exit codes for invalid inputs
+- Can choose to overwrite simulated traces with --overwrite
+- Can choose a span of traces to simulate with --start and --end
+
 ## v0.1.1
 - Added CHANGELOG.md
 - Compile using cmake

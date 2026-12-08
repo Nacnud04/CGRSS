@@ -24,9 +24,31 @@
 #include <fstream>
 #include <string>
 #include <vector>
+#include <filesystem>
+#include <cstdlib>
 
 // some macros 
 #define uChar unsigned char
+
+namespace fs = std::filesystem;
+
+// exit codes (values follow BSD sysexits.h)
+enum SimExit : int {
+    SIM_OK             = 0,
+    SIM_ERR_USAGE      = 64,  // bad/missing/unknown command-line arguments
+    SIM_ERR_NO_INPUT   = 66,  // an input file is missing or not a regular file
+    SIM_ERR_BAD_OUTDIR = 73   // output location is not a usable directory
+};
+
+static int requireFile(const std::string& path, const char* what) {
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec)) {
+        std::cerr << "error: " << what << " '" << path
+                  << "' does not exist or is not a regular file" << std::endl;
+        return SIM_ERR_NO_INPUT;
+    }
+    return SIM_OK;
+}
 
 // timing
 void startTimer() { gettimeofday(&t1, 0); }
@@ -64,12 +86,81 @@ void showMemAlloc()
     std::cout << "GPU memory usage: used = " << used_db / 1024.0 / 1024.0 << " MB, fLEe = " << fLEe_db / 1024.0 / 1024.0 << " MB, total = " << total_db / 1024.0 / 1024.0 << " MB" << std::endl;
 }
 
-int main(int argc, const char* argv[])
+int main(int argc, const char* argv_in[])
 {
+
+    // --- COMMAND-LINE PARSING ---
+    // -h/--help and -v/--version are added automatically by argparse; both exit with 0.
+    argparse::ArgumentParser program("sim", "0.1.2", argparse::default_arguments::all);
+    program.add_description("Generates a radargram over a faceted surface with subsurface point targets.");
+
+    program.add_argument("parameter_file")
+        .help("JSON simulation parameter file");
+    program.add_argument("facet_file")
+        .help("facet file (.fct); When coherent_incoherent_output is specified, it is a text file listing one .fct path per line (a surface ensemble).");
+    program.add_argument("target_file")
+        .help("subsurface target file (.txt)");
+    program.add_argument("output_prefix")
+        .help("existing directory to write the s??????.txt traces to");
+    program.add_argument("--overwrite")
+        .help("re-simulate every trace and overwrite existing output; "
+              "without it, sources whose output file already exists are skipped")
+        .default_value(false).implicit_value(true);
+    program.add_argument("--start")
+        .help("first source index to simulate (inclusive, default 0)")
+        .scan<'i', int>().default_value(0);
+    program.add_argument("--end")
+        .help("last source index to simulate (inclusive, default: last source)")
+        .scan<'i', int>();
+
+    program.add_epilog("Exit codes: 0 ok, 64 bad arguments, 66 missing input file, 73 bad output directory.");
+
+
+    try {
+        program.parse_args(argc, argv_in);
+    } catch (const std::exception& err) {
+        std::cerr << "error: " << err.what() << "\n\n" << program;
+        return SIM_ERR_USAGE;
+    }
+
+    // --- VALIDATE ARGUMENT VALUES ---
+    const std::string parPath    = program.get<std::string>("parameter_file");
+    const std::string facetPath  = program.get<std::string>("facet_file");
+    const std::string targetPath = program.get<std::string>("target_file");
+    const std::string outPath    = program.get<std::string>("output_prefix");
+
+    if (int rc = requireFile(parPath,    "parameter file")) return rc;
+    if (int rc = requireFile(facetPath,  "facet file"))     return rc;
+    if (int rc = requireFile(targetPath, "target file"))    return rc;
+
+    {
+        std::error_code ec;
+        if (!fs::is_directory(outPath, ec)) {
+            std::cerr << "error: output location '" << outPath
+                      << "' does not exist or is not a directory" << std::endl;
+            return SIM_ERR_BAD_OUTDIR;
+        }
+    }
+
+    const bool overwrite = program.get<bool>("--overwrite");
+    const int  startIdx  = program.get<int>("--start");
+    const bool endGiven  = program.is_used("--end");
+    int        endIdx    = endGiven ? program.get<int>("--end") : -1;
+
+    if (startIdx < 0 || (endGiven && endIdx < startIdx)) {
+        std::cerr << "error: need 0 <= --start <= --end (got start=" << startIdx
+                  << ", end=" << endIdx << ")\n\n" << program;
+        return SIM_ERR_USAGE;
+    }
+
+    // this is a quick fix so the rest of the code still sees the same 4 positionals 
+    // at argv[1]..argv[4]. this should likely be changed in the future to something
+    // more robust
+    const char* argv[5] = { argv_in[0], parPath.c_str(), facetPath.c_str(),
+                            targetPath.c_str(), outPath.c_str() };
 
     std::cout << "Using parameter file: " << argv[1] << std::endl;
     std::cout << "Exporting to: " << argv[4] << std::endl;
-    checkDirectoryExists(argv[4]);
 
     // Program-level timer: start
     struct timeval prog_t1, prog_t2;
@@ -117,6 +208,15 @@ int main(int argc, const char* argv[])
         loadSourceFile(sourceFile, par.ns, 
                         h_sx, h_sy, h_sz, h_snx, h_sny, h_snz);
 
+    }
+
+    // check to see if source count is valid
+    if (!endGiven) endIdx = par.ns - 1;
+    if (startIdx >= par.ns || endIdx >= par.ns) {
+        std::cerr << "error: requested range [" << startIdx << ", " << endIdx
+                  << "] is outside the " << par.ns << " available sources (valid: 0-"
+                  << par.ns - 1 << ")" << std::endl;
+        return SIM_ERR_USAGE;
     }
 
 
@@ -657,17 +757,33 @@ int main(int argc, const char* argv[])
     };
 
 
-    // Wipe write direcory
-    // this happens at the last minute as in case we cancel a process before
-    // the main simulation begins not all data is lost
-    remove_s_txt_files(argv[4]);
+    // Only wipe when doing a full overwrite run. A partial --start/--end run
+    // must not delete traces outside its range; its own traces are simply overwritten.
+    if (overwrite && startIdx == 0 && endIdx == par.ns - 1) {
+        remove_s_txt_files(argv[4]);
+    }
+    int nSimulated = 0, nSkipped = 0;
+    
     std::cout << "Number of range bins: " << par.nr << std::endl;
 
     // --- MAIN LOOP OVER SOURCES ---
 
-    for (int is=0; is<par.ns; is++) {
+    for (int is = startIdx; is <= endIdx; is++) {
 
-       // first clear phasor buffers
+        char nameBuf[32];
+        snprintf(nameBuf, sizeof nameBuf, "s%06d.txt", is);
+        const std::string outFile = outPath + "/" + nameBuf;
+
+        // determine whether to skip the trace/source if it already exists
+        if (!overwrite) {
+            std::error_code ec;
+            if (fs::is_regular_file(outFile, ec) && fs::file_size(outFile, ec) > 0) {
+                nSkipped++;
+                continue;
+            }
+        }
+   
+        // first clear phasor buffers
         cudaMemsetAsync(d_PSurf, 0, par.nr * sizeof(cuFloatComplex));
 
         // update par.rst
@@ -679,7 +795,7 @@ int main(int argc, const char* argv[])
         // set fresnel zone based on the center of the range window
         if (par.fresnel) {
             par.aperture = (180/3.141596238) * fresnelAngle(par.lam, par.rst + 0.5 * par.nr * par.dr);
-	}
+	    }
 
         // update gains
         if (gainPatternProvided) {
@@ -922,17 +1038,21 @@ int main(int argc, const char* argv[])
         // Wait for the GPU to finish
         cudaDeviceSynchronize();
 
-        char* filename = (char*)malloc(64 * sizeof(char));
-        sprintf(filename, "%s/s%06d.txt", argv[4], is);
-        saveSignalToFile(filename, d_sig, par.nr);
-        free(filename);
+        // write as a .tmp file, then rename so that way there is never a half-written .txt file
+        const std::string tmpFile = outFile + ".tmp";
+        saveSignalToFile(tmpFile.c_str(), d_sig, par.nr);
+        std::error_code ec;
+        fs::rename(tmpFile, outFile, ec);   // atomic: a killed run never leaves a half-written s??????.txt
+        if (ec) std::cerr << "\nerror: could not rename " << tmpFile << ": " << ec.message() << std::endl;
+        nSimulated++;
 
         // overwrite progress printed to terminal
         runtime += reportTimeNum();
-        float time_remain = (((par.ns-is))*((runtime*1e-3)/is));
+        float time_remain = (endIdx - is) * ((runtime * 1e-3f) / nSimulated);
         int min_remain = time_remain / 60;
         float sec_remain = time_remain - min_remain * 60;
-        printf("\rCompleted source %d of %d in %5.1f ms. Remaining: %d min %.1f sec         ", is+1, par.ns, reportTimeNum(), min_remain, sec_remain);
+        printf("\rCompleted source %d (range %d-%d) in %5.1f ms. Remaining: %d min %.1f sec         ",
+               is, startIdx, endIdx, reportTimeNum(), min_remain, sec_remain);
         fflush(stdout);
 
     }
@@ -944,6 +1064,7 @@ int main(int argc, const char* argv[])
     float total_min = total_s / 60.0f;
     std::cout << std::endl;
     std::cout << "=== Run summary ===" << std::endl;
+    std::cout << "Simulated " << nSimulated << " sources, skipped " << nSkipped << " existing, range " << startIdx << "-" << endIdx << std::endl;
     std::cout << "Total runtime: " << (int)total_min << " min " << (int)(total_s - (int)total_min * 60) << " seconds " << (int)(total_ms - ((int)total_s)*1e3f) << " milliseconds" << std::endl;
     if (par.ns > 0) {
         float per_source_ms = total_ms / (float)par.ns;

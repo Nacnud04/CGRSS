@@ -33,6 +33,7 @@ On GitHub, select **Cite this repository** in the repository sidebar to copy a c
 - NVIDIA GPU (CUDA capable)
 - Python 3.x
 - nlohmann/json
+- p-ranav/argparse
 
 ### Installation
 

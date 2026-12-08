@@ -8,8 +8,12 @@
 #include <sys/time.h>
 #include <cuComplex.h>
 
+// thrust
 #include <thrust/device_ptr.h>
 #include <thrust/extrema.h>
+
+// argparse
+#include <argparse/argparse.hpp>
 
 // custom kernels
 #include "file_io.cuh"
