@@ -26,6 +26,21 @@
 #include <vector>
 #include <filesystem>
 #include <cstdlib>
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
+#include <iomanip>
+#include <limits>
+#include <map>
+#include <memory>
+#include <new>
+#include <sstream>
+#include <system_error>
+#include <stdexcept>
+#include <sys/resource.h>
+
+// Defined once here; sim.cuh exposes these to other translation units.
+struct timeval t1, t2;
 
 // some macros 
 #define uChar unsigned char
@@ -37,7 +52,10 @@ enum SimExit : int {
     SIM_OK             = 0,
     SIM_ERR_USAGE      = 64,  // bad/missing/unknown command-line arguments
     SIM_ERR_NO_INPUT   = 66,  // an input file is missing or not a regular file
-    SIM_ERR_BAD_OUTDIR = 73   // output location is not a usable directory
+    SIM_ERR_BAD_OUTDIR = 73,  // output location is not a usable directory
+    SIM_ERR_DATA       = 65,  // malformed/invalid input data or parameters
+    SIM_ERR_IO         = 74,  // output or other runtime I/O failure
+    SIM_ERR_RUNTIME    = 70   // allocation/CUDA/runtime failure
 };
 
 static int requireFile(const std::string& path, const char* what) {
@@ -48,6 +66,92 @@ static int requireFile(const std::string& path, const char* what) {
         return SIM_ERR_NO_INPUT;
     }
     return SIM_OK;
+}
+
+
+class CudaAllocationError : public std::runtime_error {
+public:
+    explicit CudaAllocationError(const std::string& message) : std::runtime_error(message) {}
+};
+
+class HostAllocationError : public std::bad_alloc {
+    std::string message_;
+public:
+    explicit HostAllocationError(const std::string& message) : message_(message) {}
+    const char* what() const noexcept override { return message_.c_str(); }
+};
+
+struct AllocationTracker {
+    size_t totalBytes = 0;
+
+    void add(size_t bytes) {
+        totalBytes += bytes;
+    }
+};
+
+static AllocationTracker hostAllocations;
+static AllocationTracker deviceAllocations;
+
+static size_t checkedAllocationBytes(size_t count, size_t elementSize, const char* label) {
+    if (elementSize != 0 && count > std::numeric_limits<size_t>::max() / elementSize)
+        throw std::overflow_error(std::string("Allocation size overflow for ") + label);
+    return count * elementSize;
+}
+
+template <typename T>
+static T* hostMalloc(size_t count, const char* label) {
+    if (count == 0) return nullptr;
+    const size_t bytes = checkedAllocationBytes(count, sizeof(T), label);
+    T* ptr = static_cast<T*>(std::malloc(bytes));
+    if (!ptr) {
+        std::ostringstream message;
+        message << "malloc failed for '" << label << "' (" << bytes / (1024.0 * 1024.0)
+                << " MiB requested).";
+        throw HostAllocationError(message.str());
+    }
+    hostAllocations.add(bytes);
+    return ptr;
+}
+
+template <typename T>
+static void deviceMalloc(T** ptr, size_t bytes, const char* label) {
+    if (bytes == 0) {
+        *ptr = nullptr;
+        return;
+    }
+    const cudaError_t status = cudaMalloc(reinterpret_cast<void**>(ptr), bytes);
+    if (status != cudaSuccess) {
+        std::ostringstream message;
+        message << "cudaMalloc failed for " << label << " (" << bytes / (1024.0 * 1024.0)
+                << " MiB): " << cudaGetErrorString(status);
+        throw CudaAllocationError(message.str());
+    }
+    deviceAllocations.add(bytes);
+}
+
+#define CUDA_MALLOC(pointer, byteCount) deviceMalloc((pointer), static_cast<size_t>(byteCount), #pointer)
+
+using InputFile = std::unique_ptr<FILE, int(*)(FILE*)>;
+
+static InputFile openInputFile(const std::string& path, const char* description) {
+    errno = 0;
+    FILE* file = std::fopen(path.c_str(), "r");
+    if (!file) {
+        std::ostringstream message;
+        message << "Could not open " << description << " '" << path << "': "
+                << std::strerror(errno);
+        throw std::ios_base::failure(message.str());
+    }
+    return InputFile(file, &std::fclose);
+}
+
+static int countInputRows(FILE* file, const char* description, bool allowZero = false) {
+    const int rows = count_lines(file);
+    if (rows < 0)
+        throw std::ios_base::failure(std::string("I/O error while counting rows in ") + description);
+    if (!allowZero && rows == 0)
+        throw std::runtime_error(std::string(description) + " is empty.");
+    return rows;
 }
 
 // timing
@@ -66,24 +170,22 @@ float reportTimeNum(){
     return dt;
 }
 
-void reportNewAlloc(int bytes, const char* varName) {
-    bytes /= 1e6;
-    std::cout << "Allocating " << bytes << " MB on GPU for " << varName << std::endl;
-}
-
 void showMemAlloc()
 {
-    size_t fLEe_byte;
-    size_t total_byte;
-    cudaError_t cuda_status = cudaMemGetInfo(&fLEe_byte, &total_byte);
-    if (cudaSuccess != cuda_status) {
-        std::cout << "Error: cudaMemGetInfo fails, " << cudaGetErrorString(cuda_status) << std::endl;
-        exit(1);
-    }
-    float fLEe_db = (float)fLEe_byte;
-    float total_db = (float)total_byte;
-    float used_db = total_db - fLEe_db;
-    std::cout << "GPU memory usage: used = " << used_db / 1024.0 / 1024.0 << " MB, fLEe = " << fLEe_db / 1024.0 / 1024.0 << " MB, total = " << total_db / 1024.0 / 1024.0 << " MB" << std::endl;
+    const double mib = 1024.0 * 1024.0;
+
+    std::cout << "\n=== Memory Allocation Summary ===" << std::endl;
+
+    std::cout << std::fixed << std::setprecision(2)
+              << "CPU memory allocated: "
+              << hostAllocations.totalBytes / mib << " MiB"
+              << std::endl;
+
+    std::cout << "GPU memory allocated: "
+              << deviceAllocations.totalBytes / mib << " MiB"
+              << std::endl;
+
+    std::cout << "==================================\n" << std::endl;
 }
 
 int main(int argc, const char* argv_in[])
@@ -113,7 +215,7 @@ int main(int argc, const char* argv_in[])
         .help("last source index to simulate (inclusive, default: last source)")
         .scan<'i', int>();
 
-    program.add_epilog("Exit codes: 0 ok, 64 bad arguments, 66 missing input file, 73 bad output directory.");
+    program.add_epilog("Exit codes: 0 ok, 64 bad arguments, 65 invalid input data/parameters, 66 input file error, 70 runtime/CUDA allocation error, 73 bad output directory, 74 output I/O error.");
 
 
     try {
@@ -159,6 +261,7 @@ int main(int argc, const char* argv_in[])
     const char* argv[5] = { argv_in[0], parPath.c_str(), facetPath.c_str(),
                             targetPath.c_str(), outPath.c_str() };
 
+    try {
     std::cout << "Using parameter file: " << argv[1] << std::endl;
     std::cout << "Exporting to: " << argv[4] << std::endl;
 
@@ -175,8 +278,8 @@ int main(int argc, const char* argv_in[])
 
     bool sourceFileProvided = false;
 
-    float  *h_sx,  *h_sy,  *h_sz;
-    float *h_snx, *h_sny, *h_snz;
+    float *h_sx = nullptr, *h_sy = nullptr, *h_sz = nullptr;
+    float *h_snx = nullptr, *h_sny = nullptr, *h_snz = nullptr;
 
     if (par.source_path_file != "NONE") {
 
@@ -187,26 +290,22 @@ int main(int argc, const char* argv_in[])
         source_filename = par.source_path_file.c_str();
         std::cout << "Using source file: " << source_filename << std::endl;
         checkFileExists(source_filename);
-        FILE *sourceFile = fopen(source_filename, "r");
-        
+        InputFile sourceFile = openInputFile(source_filename, "source file");
+
         // report number of sources
-        par.ns = count_lines(sourceFile);
+        par.ns = countInputRows(sourceFile.get(), "source file");
         std::cout << "Found " << par.ns << " sources in " << source_filename << std::endl;
-        
+
         // allocate memory for source arrays
-        // source coordinates
-        h_sx = (float*)malloc(par.ns * sizeof(float));
-        h_sy = (float*)malloc(par.ns * sizeof(float));
-        h_sz = (float*)malloc(par.ns * sizeof(float));
+        h_sx  = hostMalloc<float>(par.ns, "source x");
+        h_sy  = hostMalloc<float>(par.ns, "source y");
+        h_sz  = hostMalloc<float>(par.ns, "source z");
+        h_snx = hostMalloc<float>(par.ns, "source normal x");
+        h_sny = hostMalloc<float>(par.ns, "source normal y");
+        h_snz = hostMalloc<float>(par.ns, "source normal z");
 
-        // source normal
-        h_snx = (float*)malloc(par.ns * sizeof(float));
-        h_sny = (float*)malloc(par.ns * sizeof(float));
-        h_snz = (float*)malloc(par.ns * sizeof(float));
-
-        // load source positions into memory
-        loadSourceFile(sourceFile, par.ns, 
-                        h_sx, h_sy, h_sz, h_snx, h_sny, h_snz);
+        loadSourceFile(sourceFile.get(), par.ns,
+                       h_sx, h_sy, h_sz, h_snx, h_sny, h_snz);
 
     }
 
@@ -234,18 +333,17 @@ int main(int argc, const char* argv_in[])
         const char* gain_filename;
         gain_filename = par.gainFile.c_str();
         checkFileExists(gain_filename);
-        FILE *gainFile = fopen(gain_filename, "r");
-
-        if (count_lines(gainFile) != par.ns) {
-            std::cerr << "ERROR: Gain pattern file has " << count_lines(gainFile) << " lines, but number of sources is " << par.ns << std::endl;
+        InputFile gainFile = openInputFile(gain_filename, "gain pattern file");
+        const int gainRows = countInputRows(gainFile.get(), "gain pattern file");
+        if (gainRows != par.ns) {
+            std::ostringstream message;
+            message << "Gain pattern file has " << gainRows << " rows, but there are " << par.ns << " sources.";
+            throw std::runtime_error(message.str());
         }
 
-        // allocate memory
-        h_gRefl = (float*)malloc(par.ns * sizeof(float));
-        h_gRefr = (float*)malloc(par.ns * sizeof(float));
-
-        // fill memory
-        loadGainFile(gainFile, par.ns, h_gRefl, h_gRefr);
+        h_gRefl = hostMalloc<float>(par.ns, "surface gain pattern");
+        h_gRefr = hostMalloc<float>(par.ns, "subsurface gain pattern");
+        loadGainFile(gainFile.get(), par.ns, h_gRefl, h_gRefr);
 
     }
 
@@ -262,45 +360,44 @@ int main(int argc, const char* argv_in[])
     target_filename = argv[3];
     std::cout << "Using target file: " << argv[3] << std::endl;
     checkFileExists(target_filename);
-    FILE *targetFile = fopen(target_filename, "r");
-    const int ntargets = count_lines(targetFile) - 1;
+    InputFile targetFile = openInputFile(target_filename, "target file");
+    const int targetRows = countInputRows(targetFile.get(), "target file");
+    if (targetRows < 1) throw std::runtime_error("Target file must begin with a header row.");
+    const int ntargets = targetRows;
     // report number of targets
     std::cout << "Found " << ntargets << " targets in " << target_filename << std::endl;
     
     // allocate memory for target arrays
     // target coordinates
-    float* h_tx = (float*)malloc(ntargets * sizeof(float));
-    float* h_ty = (float*)malloc(ntargets * sizeof(float));
-    float* h_tz = (float*)malloc(ntargets * sizeof(float));
-    // target normal
-    float* h_tnx = (float*)malloc(ntargets * sizeof(float));
-    float* h_tny = (float*)malloc(ntargets * sizeof(float));
-    float* h_tnz = (float*)malloc(ntargets * sizeof(float));
-    // target type
-    uChar* h_ttype = (uChar*)malloc(ntargets * sizeof(uChar));
-    memset(h_ttype, 0, ntargets * sizeof(uChar));
-    
-    // load target positions into memory
-    loadTargetFile(targetFile, ntargets, 
-                    h_tx, h_ty, h_tz, h_tnx, h_tny, h_tnz, h_ttype);
+    float* h_tx = hostMalloc<float>(ntargets, "target x");
+    float* h_ty = hostMalloc<float>(ntargets, "target y");
+    float* h_tz = hostMalloc<float>(ntargets, "target z");
+    float* h_tnx = hostMalloc<float>(ntargets, "target normal x");
+    float* h_tny = hostMalloc<float>(ntargets, "target normal y");
+    float* h_tnz = hostMalloc<float>(ntargets, "target normal z");
+    uChar* h_ttype = hostMalloc<uChar>(ntargets, "target type");
 
-    // create GPU target vars
-    float* d_tx; float* d_ty; float* d_tz;
-    bool* d_tInApt;
+    loadTargetFile(targetFile.get(), ntargets, h_tx, h_ty, h_tz, h_tnx, h_tny, h_tnz, h_ttype);
+    targetFile.reset();
 
-    // copy target positions over to GPU
-    cudaMalloc((void**)&d_tx, ntargets * sizeof(float));
-    cudaMemcpy(d_tx, h_tx, ntargets * sizeof(float), cudaMemcpyHostToDevice);
-    cudaMalloc((void**)&d_ty, ntargets * sizeof(float));
-    cudaMemcpy(d_ty, h_ty, ntargets * sizeof(float), cudaMemcpyHostToDevice);
-    cudaMalloc((void**)&d_tz, ntargets * sizeof(float));
-    cudaMemcpy(d_tz, h_tz, ntargets * sizeof(float), cudaMemcpyHostToDevice);
+    // Create device targets only when there are target rows. Zero-byte cudaMalloc
+    // requests are invalid on some CUDA runtimes.
+    float* d_tx = nullptr; float* d_ty = nullptr; float* d_tz = nullptr;
+    bool* d_tInApt = nullptr;
+    bool* h_tInApt = nullptr;
+    if (ntargets > 0) {
+        CUDA_MALLOC(&d_tx, static_cast<size_t>(ntargets) * sizeof(float));
+        CUDA_MALLOC(&d_ty, static_cast<size_t>(ntargets) * sizeof(float));
+        CUDA_MALLOC(&d_tz, static_cast<size_t>(ntargets) * sizeof(float));
+        cudaMemcpy(d_tx, h_tx, static_cast<size_t>(ntargets) * sizeof(float), cudaMemcpyHostToDevice);
+        cudaMemcpy(d_ty, h_ty, static_cast<size_t>(ntargets) * sizeof(float), cudaMemcpyHostToDevice);
+        cudaMemcpy(d_tz, h_tz, static_cast<size_t>(ntargets) * sizeof(float), cudaMemcpyHostToDevice);
 
-    // make mask for targets within aperture
-    bool* h_tInApt = (bool*)malloc(ntargets * sizeof(bool));
-    memset(h_tInApt, 0, ntargets * sizeof(bool));
-    cudaMalloc((void**)&d_tInApt, ntargets * sizeof(bool));
-    cudaMemcpy(d_tInApt, h_tInApt, ntargets * sizeof(bool), cudaMemcpyHostToDevice);
+        h_tInApt = hostMalloc<bool>(ntargets, "target aperture mask (CPU)");
+        std::memset(h_tInApt, 0, static_cast<size_t>(ntargets) * sizeof(bool));
+        CUDA_MALLOC(&d_tInApt, static_cast<size_t>(ntargets) * sizeof(bool));
+        cudaMemcpy(d_tInApt, h_tInApt, static_cast<size_t>(ntargets) * sizeof(bool), cudaMemcpyHostToDevice);
+    }
                     
     // --- LOAD FACETS ---
 
@@ -314,34 +411,41 @@ int main(int argc, const char* argv_in[])
     if (par.coh_inc_output) {
         checkFileExists(argv[2]);
         std::ifstream lst(argv[2]);
+        if (!lst.is_open()) throw std::ios_base::failure(std::string("Could not open facet-list file '") + argv[2] + "'");
         std::string line;
         while (std::getline(lst, line)) {
-            while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
-            if (!line.empty()) facetFiles.push_back(line);
+            const size_t first = line.find_first_not_of(" \t\r");
+            if (first == std::string::npos) continue;
+            const size_t last = line.find_last_not_of(" \t\r");
+            facetFiles.push_back(line.substr(first, last - first + 1));
         }
-        if (facetFiles.size() < 2) {
-            std::cerr << "ERROR: coherent_incoherent_output needs a list of >= 2 facet files in " << argv[2] << std::endl;
-            exit(1);
-        }
+        if (lst.bad()) throw std::runtime_error(std::string("I/O error while reading facet-list file '") + argv[2] + "'");
+        if (facetFiles.size() < 2)
+            throw std::runtime_error(std::string("coherent_incoherent_output requires a list of at least two facet files: '") + argv[2] + "'");
         std::cout << "Using facet list:     " << argv[2] << " (" << facetFiles.size() << " realizations)" << std::endl;
     } else {
         facetFiles.push_back(argv[2]);
         std::cout << "Using facet file:     " << argv[2] << std::endl;
     }
-    const int nReal = (int)facetFiles.size();
+    if (facetFiles.size() > static_cast<size_t>(std::numeric_limits<int>::max()))
+        throw std::runtime_error("Facet ensemble contains too many files for the simulation's integer indexing.");
+    const int nReal = static_cast<int>(facetFiles.size());
     filename = facetFiles[0].c_str();
 
     // load file and count facets
     checkFileExists(filename);
-    FILE *facetFile = fopen(filename, "r");
-    const int totFacets = count_lines(facetFile);
-    std::cout << "Found " << totFacets << " in " << filename << std::endl;
+    InputFile facetFile = openInputFile(filename, "facet file");
+    const int totFacets = countInputRows(facetFile.get(), "facet file");
+    std::cout << "Found " << totFacets << " facets in " << filename << std::endl;
 
     // allocate host memory for facet arrays
     // one contiguous block of 12 arrays per surface realization; realization 0
     // is what the original h_f* pointers refer to
-    std::vector<float*> h_blk(nReal);
-    for (int r = 0; r < nReal; r++) h_blk[r] = (float*)malloc(12 * (size_t)totFacets * sizeof(float));
+    std::vector<float*> h_blk(nReal, nullptr);
+    for (int r = 0; r < nReal; r++) {
+        const std::string allocationName = "facet realization " + std::to_string(r) + " (12 arrays)";
+        h_blk[r] = hostMalloc<float>(12 * static_cast<size_t>(totFacets), allocationName.c_str());
+    }
     float *h_fx  = h_blk[0] + 0  * (size_t)totFacets;
     float *h_fy  = h_blk[0] + 1  * (size_t)totFacets;
     float *h_fz  = h_blk[0] + 2  * (size_t)totFacets;
@@ -357,27 +461,30 @@ int main(int argc, const char* argv_in[])
 
     startTimer();
 
-    loadFacetFile(facetFile, totFacets,
+    loadFacetFile(facetFile.get(), totFacets,
                   h_fx, h_fy, h_fz, 
                   h_fnx, h_fny, h_fnz, 
                   h_fux, h_fuy, h_fuz,
                   h_fvx, h_fvy, h_fvz);
 
     reportTime("Loading facets and their bases");
+    facetFile.reset();
 
     // load the remaining surface realizations (ensemble mode)
     for (int r = 1; r < nReal; r++) {
         checkFileExists(facetFiles[r].c_str());
-        FILE *fr = fopen(facetFiles[r].c_str(), "r");
-        if (count_lines(fr) != totFacets) {
-            std::cerr << "ERROR: " << facetFiles[r] << " does not have " << totFacets << " facets" << std::endl;
-            exit(1);
+        InputFile fr = openInputFile(facetFiles[r], "ensemble facet file");
+        const int realizationRows = countInputRows(fr.get(), "ensemble facet file");
+        if (realizationRows != totFacets) {
+            std::ostringstream message;
+            message << "Ensemble facet file '" << facetFiles[r] << "' contains " << realizationRows
+                    << " rows, but the first realization contains " << totFacets << ".";
+            throw std::runtime_error(message.str());
         }
         float* b = h_blk[r];
         const size_t T = totFacets;
-        loadFacetFile(fr, totFacets, b, b + T, b + 2*T, b + 3*T, b + 4*T, b + 5*T,
+        loadFacetFile(fr.get(), totFacets, b, b + T, b + 2*T, b + 3*T, b + 4*T, b + 5*T,
                       b + 6*T, b + 7*T, b + 8*T, b + 9*T, b + 10*T, b + 11*T);
-        fclose(fr);
     }
 
     // estimate the number of illuminated facets
@@ -394,12 +501,15 @@ int main(int argc, const char* argv_in[])
         }
     }
 
+    if (nfacets <= 0) throw std::runtime_error("The illuminated-facet estimate is zero; check aperture, altitude, facet size, and buffer parameters.");
+
     // you cannot have more facets illuminated than exist
     if (nfacets > totFacets) {
         nfacets = totFacets;
     }
 
     std::cout << "Estimated that " << nfacets << " facets are illuminated by par.aperture" << std::endl;
+
 
     // --- MOVE ALL FACETS FROM HOST TO GPU ---
     // ----- this alloc is for all facets -----
@@ -412,21 +522,19 @@ int main(int argc, const char* argv_in[])
     float *d_Ffux, *d_Ffuy, *d_Ffuz;
     float *d_Ffvx, *d_Ffvy, *d_Ffvz;
 
-    reportNewAlloc(12 * totFacets * sizeof(float), "all facets");
-
     // allocate
-    cudaMalloc((void**)&d_Ffx, totFacets * sizeof(float));
-    cudaMalloc((void**)&d_Ffy, totFacets * sizeof(float));
-    cudaMalloc((void**)&d_Ffz, totFacets * sizeof(float));
-    cudaMalloc((void**)&d_Ffnx, totFacets * sizeof(float));
-    cudaMalloc((void**)&d_Ffny, totFacets * sizeof(float));
-    cudaMalloc((void**)&d_Ffnz, totFacets * sizeof(float));
-    cudaMalloc((void**)&d_Ffux, totFacets * sizeof(float));
-    cudaMalloc((void**)&d_Ffuy, totFacets * sizeof(float));
-    cudaMalloc((void**)&d_Ffuz, totFacets * sizeof(float));
-    cudaMalloc((void**)&d_Ffvx, totFacets * sizeof(float));
-    cudaMalloc((void**)&d_Ffvy, totFacets * sizeof(float));
-    cudaMalloc((void**)&d_Ffvz, totFacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_Ffx, totFacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_Ffy, totFacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_Ffz, totFacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_Ffnx, totFacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_Ffny, totFacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_Ffnz, totFacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_Ffux, totFacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_Ffuy, totFacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_Ffuz, totFacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_Ffvx, totFacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_Ffvy, totFacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_Ffvz, totFacets * sizeof(float));
 
     // copy host -> device
     cudaMemcpy(d_Ffx, h_fx, totFacets * sizeof(float), cudaMemcpyHostToDevice);
@@ -444,13 +552,13 @@ int main(int argc, const char* argv_in[])
 
     // allocate incident rays
     float *d_FItd, *d_FIph, *d_FIth;
-    cudaMalloc((void**)&d_FItd, totFacets * sizeof(float));
-    cudaMalloc((void**)&d_FIph, totFacets * sizeof(float));
-    cudaMalloc((void**)&d_FIth, totFacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_FItd, totFacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_FIph, totFacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_FIth, totFacets * sizeof(float));
 
     // inclination from source array
     float *d_FSth;
-    cudaMalloc((void**)&d_FSth, totFacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_FSth, totFacets * sizeof(float));
     cudaMemsetAsync(d_FSth, 0, totFacets * sizeof(float));
 
     // --- this alloc is for cropped facets ---
@@ -463,75 +571,73 @@ int main(int argc, const char* argv_in[])
     float *d_fux, *d_fuy, *d_fuz;
     float *d_fvx, *d_fvy, *d_fvz;
 
-    reportNewAlloc(29 * nfacets * sizeof(float), "illuminated facets");
-
     // allocate
-    cudaMalloc((void**)&d_fx, nfacets * sizeof(float));
-    cudaMalloc((void**)&d_fy, nfacets * sizeof(float));
-    cudaMalloc((void**)&d_fz, nfacets * sizeof(float));
-    cudaMalloc((void**)&d_fnx, nfacets * sizeof(float));
-    cudaMalloc((void**)&d_fny, nfacets * sizeof(float));
-    cudaMalloc((void**)&d_fnz, nfacets * sizeof(float));
-    cudaMalloc((void**)&d_fux, nfacets * sizeof(float));
-    cudaMalloc((void**)&d_fuy, nfacets * sizeof(float));
-    cudaMalloc((void**)&d_fuz, nfacets * sizeof(float));
-    cudaMalloc((void**)&d_fvx, nfacets * sizeof(float));
-    cudaMalloc((void**)&d_fvy, nfacets * sizeof(float));
-    cudaMalloc((void**)&d_fvz, nfacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_fx, nfacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_fy, nfacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_fz, nfacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_fnx, nfacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_fny, nfacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_fnz, nfacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_fux, nfacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_fuy, nfacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_fuz, nfacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_fvx, nfacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_fvy, nfacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_fvz, nfacets * sizeof(float));
 
     // allocate incident rays
     float *d_Itd, *d_Iph, *d_Ith;
-    cudaMalloc((void**)&d_Itd, nfacets * sizeof(float));
-    cudaMalloc((void**)&d_Iph, nfacets * sizeof(float));
-    cudaMalloc((void**)&d_Ith, nfacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_Itd, nfacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_Iph, nfacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_Ith, nfacets * sizeof(float));
     cudaMemsetAsync(d_Iph, 0, nfacets * sizeof(float));
     cudaMemsetAsync(d_Ith, 0, nfacets * sizeof(float));
 
     // allocate refracted rays
     float* d_Rth; float* d_Rtd;
-    cudaMalloc((void**)&d_Rth, nfacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_Rth, nfacets * sizeof(float));
     cudaMemsetAsync(d_Rth, 0, nfacets * sizeof(float));
-    cudaMalloc((void**)&d_Rtd, nfacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_Rtd, nfacets * sizeof(float));
     cudaMemsetAsync(d_Rtd, 0, nfacets * sizeof(float));
 
     // allocate refraction coefficients
     float* d_fRfrC;
-    cudaMalloc((void**)&d_fRfrC, nfacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_fRfrC, nfacets * sizeof(float));
     cudaMemsetAsync(d_fRfrC, 0, nfacets * sizeof(float));
 
     // array for refraction travel distance to target
     float* d_fRfrSR;
-    cudaMalloc((void**)&d_fRfrSR, nfacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_fRfrSR, nfacets * sizeof(float));
     cudaMemsetAsync(d_fRfrSR, 0, nfacets * sizeof(float));
 
     // reflected energy for each facet (default 0)
     float* d_fReflE;
-    cudaMalloc((void**)&d_fReflE, nfacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_fReflE, nfacets * sizeof(float));
     cudaMemsetAsync(d_fReflE, 0, nfacets * sizeof(float));
 
     // refl signal array
     cuFloatComplex* d_refl_sig;
-    cudaMalloc((void**)&d_refl_sig, par.nr * sizeof(cuFloatComplex));
+    CUDA_MALLOC((void**)&d_refl_sig, par.nr * sizeof(cuFloatComplex));
     cudaMemsetAsync(d_refl_sig, 0, par.nr * sizeof(cuFloatComplex));
 
     // forced ray to target
     float *d_Ttd, *d_Tph, *d_Tth;
-    cudaMalloc((void**)&d_Ttd, nfacets * sizeof(float));
-    cudaMalloc((void**)&d_Tph, nfacets * sizeof(float));
-    cudaMalloc((void**)&d_Tth, nfacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_Ttd, nfacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_Tph, nfacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_Tth, nfacets * sizeof(float));
 
     // inclination relative to target normal
     float *d_TargetTh;
-    cudaMalloc((void**)&d_TargetTh, nfacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_TargetTh, nfacets * sizeof(float));
 
     // inwards refracted weights
     float* d_fRefrEI;
-    cudaMalloc((void**)&d_fRefrEI, nfacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_fRefrEI, nfacets * sizeof(float));
     cudaMemsetAsync(d_fRefrEI, 0, nfacets * sizeof(float));
 
     // upward transmitted
     float* d_fRefrEO;
-    cudaMalloc((void**)&d_fRefrEO, nfacets * sizeof(float));
+    CUDA_MALLOC((void**)&d_fRefrEO, nfacets * sizeof(float));
     cudaMemsetAsync(d_fRefrEO, 0, nfacets * sizeof(float));
 
     cuFloatComplex* d_refr_phasor;
@@ -541,20 +647,21 @@ int main(int argc, const char* argv_in[])
     float* d_refl_chirp; float* d_refr_chirp;
 
     // reflected and refracted phasors & range bins
-    cudaMalloc((void**)&d_refr_phasor, 2 * nfacets * sizeof(cuFloatComplex));
-    cudaMemsetAsync(d_refr_phasor, 0, 2 * nfacets * sizeof(cuFloatComplex));
-    
-    cudaMalloc((void**)&d_refr_rbs, 2 * nfacets * sizeof(short));
-    cudaMemsetAsync(d_refr_rbs, 0, 2 * nfacets * sizeof(short));
-    
-    cudaMalloc((void**)&d_refl_phasor, 2 * nfacets * sizeof(cuFloatComplex));
-    cudaMemsetAsync(d_refl_phasor, 0, 2 * nfacets * sizeof(cuFloatComplex));
+    const size_t twoFacetCount = static_cast<size_t>(2) * static_cast<size_t>(nfacets);
+    CUDA_MALLOC((void**)&d_refr_phasor, twoFacetCount * sizeof(cuFloatComplex));
+    cudaMemsetAsync(d_refr_phasor, 0, twoFacetCount * sizeof(cuFloatComplex));
 
-    cudaMalloc((void**)&d_refl_rbs, 2 * nfacets * sizeof(short));
-    cudaMemsetAsync(d_refl_rbs, 0, 2 * nfacets * sizeof(short));
+    CUDA_MALLOC((void**)&d_refr_rbs, twoFacetCount * sizeof(short));
+    cudaMemsetAsync(d_refr_rbs, 0, twoFacetCount * sizeof(short));
+
+    CUDA_MALLOC((void**)&d_refl_phasor, twoFacetCount * sizeof(cuFloatComplex));
+    cudaMemsetAsync(d_refl_phasor, 0, twoFacetCount * sizeof(cuFloatComplex));
+
+    CUDA_MALLOC((void**)&d_refl_rbs, twoFacetCount * sizeof(short));
+    cudaMemsetAsync(d_refl_rbs, 0, twoFacetCount * sizeof(short));
 
     // phasor trace
-    cudaMalloc((void**)&d_phasorTrace, par.nr * sizeof(cuFloatComplex));
+    CUDA_MALLOC((void**)&d_phasorTrace, par.nr * sizeof(cuFloatComplex));
     cudaMemsetAsync(d_phasorTrace, 0, par.nr * sizeof(cuFloatComplex));
 
     // create streams for target parallelization
@@ -576,38 +683,35 @@ int main(int argc, const char* argv_in[])
     for (int s = 0; s < Nstreams; s++) {
         cudaStreamCreate(&streams[s]);
 
-        cudaMalloc(&d_PTtarg[s],    par.nr * sizeof(cuFloatComplex));
-        cudaMalloc(&d_Ptarg[s],      par.nr * sizeof(cuFloatComplex));
-        cudaMalloc(&d_Psour[s],      par.nr * sizeof(cuFloatComplex));
-        cudaMalloc(&d_refr_temp[s],  par.nr * sizeof(cuFloatComplex));
+        CUDA_MALLOC(&d_PTtarg[s],    par.nr * sizeof(cuFloatComplex));
+        CUDA_MALLOC(&d_Ptarg[s],      par.nr * sizeof(cuFloatComplex));
+        CUDA_MALLOC(&d_Psour[s],      par.nr * sizeof(cuFloatComplex));
+        CUDA_MALLOC(&d_refr_temp[s],  par.nr * sizeof(cuFloatComplex));
 
-        cudaMalloc(&d_signalPad[s], nrPad * sizeof(cuFloatComplex));
-        cudaMalloc(&d_kernelPad[s], nrPad * sizeof(cuFloatComplex));
+        CUDA_MALLOC(&d_signalPad[s], nrPad * sizeof(cuFloatComplex));
+        CUDA_MALLOC(&d_kernelPad[s], nrPad * sizeof(cuFloatComplex));
 
         cufftPlan1d(&plans[s], nrPad, CUFFT_C2C, 1);
         cufftSetStream(plans[s], streams[s]);
     }
 
 
-
-    //cudaMemsetAsync(d_refr_temp, 0, par.nr * sizeof(cuFloatComplex));
-
     // tmp for phasor trace
     cuFloatComplex* d_PTTmp;
-    cudaMalloc((void**)&d_PTTmp, par.nr * sizeof(cuFloatComplex));
+    CUDA_MALLOC((void**)&d_PTTmp, par.nr * sizeof(cuFloatComplex));
 
     // tmp for surf phasor trace
     cuFloatComplex* d_PSurf;
-    cudaMalloc((void**)&d_PSurf, par.nr * sizeof(cuFloatComplex));
+    CUDA_MALLOC((void**)&d_PSurf, par.nr * sizeof(cuFloatComplex));
 
     // refracted signal
     cuFloatComplex* d_refr_sig;
-    cudaMalloc((void**)&d_refr_sig, par.nr * sizeof(cuFloatComplex));
+    CUDA_MALLOC((void**)&d_refr_sig, par.nr * sizeof(cuFloatComplex));
     cudaMemsetAsync(d_refr_sig, 0, par.nr * sizeof(cuFloatComplex));
 
     // joint signal
     cuFloatComplex* d_sig;
-    cudaMalloc((void**)&d_sig, par.nr * sizeof(cuFloatComplex));
+    CUDA_MALLOC((void**)&d_sig, par.nr * sizeof(cuFloatComplex));
     cudaMemsetAsync(d_sig, 0, par.nr * sizeof(cuFloatComplex));
 
     // --- ATTENUATION GEOMETRY SETUP ---
@@ -619,54 +723,50 @@ int main(int argc, const char* argv_in[])
     }
     
     // load file
-    FILE *attenPrismFile;
+    InputFile attenPrismFile(nullptr, &std::fclose);
     if (attenuationGeometry) {
-
         checkFileExists(par.atten_geom_path.c_str());
-        attenPrismFile = fopen(par.atten_geom_path.c_str(), "r");
-        nAttenPrisms = count_lines(attenPrismFile);
-
-        // report number of attenuation prisms
+        attenPrismFile = openInputFile(par.atten_geom_path, "attenuation geometry file");
+        nAttenPrisms = countInputRows(attenPrismFile.get(), "attenuation geometry file");
         std::cout << "Found " << nAttenPrisms << " attenuation prisms in " << par.atten_geom_path << std::endl;
     }
 
     // set up arrays on CPU
-    float* alphas    = (float*)malloc(nAttenPrisms * sizeof(float));
-    float* h_attXmin = (float*)malloc(nAttenPrisms * sizeof(float));
-    float* h_attXmax = (float*)malloc(nAttenPrisms * sizeof(float));
-    float* h_attYmin = (float*)malloc(nAttenPrisms * sizeof(float));
-    float* h_attYmax = (float*)malloc(nAttenPrisms * sizeof(float));
-    float* h_attZmin = (float*)malloc(nAttenPrisms * sizeof(float));
-    float* h_attZmax = (float*)malloc(nAttenPrisms * sizeof(float));
+    float* alphas    = hostMalloc<float>(nAttenPrisms, "attenuation coefficients (CPU)");
+    float* h_attXmin = hostMalloc<float>(nAttenPrisms, "attenuation X minimum (CPU)");
+    float* h_attXmax = hostMalloc<float>(nAttenPrisms, "attenuation X maximum (CPU)");
+    float* h_attYmin = hostMalloc<float>(nAttenPrisms, "attenuation Y minimum (CPU)");
+    float* h_attYmax = hostMalloc<float>(nAttenPrisms, "attenuation Y maximum (CPU)");
+    float* h_attZmin = hostMalloc<float>(nAttenPrisms, "attenuation Z minimum (CPU)");
+    float* h_attZmax = hostMalloc<float>(nAttenPrisms, "attenuation Z maximum (CPU)");
 
-    // load attenuation prism file
     if (attenuationGeometry) {
-        loadAttenPrismFile(attenPrismFile, nAttenPrisms,
-                        alphas,
-                        h_attXmin, h_attXmax,
-                        h_attYmin, h_attYmax,
-                        h_attZmin, h_attZmax, par);
+        loadAttenPrismFile(attenPrismFile.get(), nAttenPrisms, alphas,
+                           h_attXmin, h_attXmax, h_attYmin, h_attYmax,
+                           h_attZmin, h_attZmax, par);
     }
 
     // move to GPU
-    float *d_attXmin, *d_attXmax;
-    float *d_attYmin, *d_attYmax;
-    float *d_attZmin, *d_attZmax; 
-    float *d_alphas;
-    cudaMalloc((void**)&d_attXmin, nAttenPrisms * sizeof(float));
-    cudaMalloc((void**)&d_attXmax, nAttenPrisms * sizeof(float));
-    cudaMalloc((void**)&d_attYmin, nAttenPrisms * sizeof(float));
-    cudaMalloc((void**)&d_attYmax, nAttenPrisms * sizeof(float));
-    cudaMalloc((void**)&d_attZmin, nAttenPrisms * sizeof(float));
-    cudaMalloc((void**)&d_attZmax, nAttenPrisms * sizeof(float));
-    cudaMalloc((void**)&d_alphas, nAttenPrisms * sizeof(float));
-    cudaMemcpy(d_attXmin, h_attXmin, nAttenPrisms * sizeof(float), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_attXmax, h_attXmax, nAttenPrisms * sizeof(float), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_attYmin, h_attYmin, nAttenPrisms * sizeof(float), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_attYmax, h_attYmax, nAttenPrisms * sizeof(float), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_attZmin, h_attZmin, nAttenPrisms * sizeof(float), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_attZmax, h_attZmax, nAttenPrisms * sizeof(float), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_alphas, alphas, nAttenPrisms * sizeof(float), cudaMemcpyHostToDevice);
+    float *d_attXmin = nullptr, *d_attXmax = nullptr;
+    float *d_attYmin = nullptr, *d_attYmax = nullptr;
+    float *d_attZmin = nullptr, *d_attZmax = nullptr;
+    float *d_alphas = nullptr;
+    if (nAttenPrisms > 0) {
+        CUDA_MALLOC(&d_attXmin, static_cast<size_t>(nAttenPrisms) * sizeof(float));
+        CUDA_MALLOC(&d_attXmax, static_cast<size_t>(nAttenPrisms) * sizeof(float));
+        CUDA_MALLOC(&d_attYmin, static_cast<size_t>(nAttenPrisms) * sizeof(float));
+        CUDA_MALLOC(&d_attYmax, static_cast<size_t>(nAttenPrisms) * sizeof(float));
+        CUDA_MALLOC(&d_attZmin, static_cast<size_t>(nAttenPrisms) * sizeof(float));
+        CUDA_MALLOC(&d_attZmax, static_cast<size_t>(nAttenPrisms) * sizeof(float));
+        CUDA_MALLOC(&d_alphas, static_cast<size_t>(nAttenPrisms) * sizeof(float));
+        cudaMemcpy(d_attXmin, h_attXmin, static_cast<size_t>(nAttenPrisms) * sizeof(float), cudaMemcpyHostToDevice);
+        cudaMemcpy(d_attXmax, h_attXmax, static_cast<size_t>(nAttenPrisms) * sizeof(float), cudaMemcpyHostToDevice);
+        cudaMemcpy(d_attYmin, h_attYmin, static_cast<size_t>(nAttenPrisms) * sizeof(float), cudaMemcpyHostToDevice);
+        cudaMemcpy(d_attYmax, h_attYmax, static_cast<size_t>(nAttenPrisms) * sizeof(float), cudaMemcpyHostToDevice);
+        cudaMemcpy(d_attZmin, h_attZmin, static_cast<size_t>(nAttenPrisms) * sizeof(float), cudaMemcpyHostToDevice);
+        cudaMemcpy(d_attZmax, h_attZmax, static_cast<size_t>(nAttenPrisms) * sizeof(float), cudaMemcpyHostToDevice);
+        cudaMemcpy(d_alphas, alphas, static_cast<size_t>(nAttenPrisms) * sizeof(float), cudaMemcpyHostToDevice);
+    }
 
     // print to make sure stuff actually moved onto gpu
     if (nAttenPrisms > 0) {
@@ -700,17 +800,16 @@ int main(int argc, const char* argv_in[])
         rxWindowPositionFileProvided = true;
 
         // allocate memory
-        rx_window_pos = (float*)malloc(par.ns * sizeof(float));
+        rx_window_pos = hostMalloc<float>(par.ns, "Rx window position values");
 
         // load file
         const char* rxWindowPosFilename;
         rxWindowPosFilename = par.rxWindowPositionFile.c_str();
         std::cout << "Using rx window position file: " << rxWindowPosFilename << std::endl;
         checkFileExists(rxWindowPosFilename);
-        FILE *sourceFile = fopen(rxWindowPosFilename, "r");
-
-        // read in data to memory
-        loadRxWindowPositions(sourceFile, par.ns, rx_window_pos);
+        InputFile rxWindowFile = openInputFile(rxWindowPosFilename, "Rx window position file");
+        countInputRows(rxWindowFile.get(), "Rx window position file");
+        loadRxWindowPositions(rxWindowFile.get(), par.ns, rx_window_pos);
 
     }
         
@@ -718,19 +817,19 @@ int main(int argc, const char* argv_in[])
     int blockSize = 256;
 
     cuFloatComplex* d_chirpComplex;
-    cudaMalloc(&d_chirpComplex, sizeof(cuFloatComplex) * par.nr);
+    CUDA_MALLOC(&d_chirpComplex, sizeof(cuFloatComplex) * par.nr);
 
     // --- GENERATE CHIRP ---
     // We need a chirp for both the surface and the subsurface. As the surface requires a full 
     // bandwidth chirp, where as the subsurface requires a half bandwidth chirp.
 
     int paddedNr = 2 * par.nr;
-    cudaMalloc((void**)&d_refl_chirp, paddedNr * sizeof(float));
+    CUDA_MALLOC((void**)&d_refl_chirp, paddedNr * sizeof(float));
     cudaMemsetAsync(d_refl_chirp, 0, paddedNr * sizeof(float));
 
     genTransmitSignal(d_refl_chirp, par, 0, 1);
 
-    cudaMalloc((void**)&d_refr_chirp, paddedNr * sizeof(float));
+    CUDA_MALLOC((void**)&d_refr_chirp, paddedNr * sizeof(float));
     cudaMemsetAsync(d_refr_chirp, 0, paddedNr * sizeof(float));
 
     genTransmitSignal(d_refr_chirp, par, 0, 2);
@@ -742,9 +841,13 @@ int main(int argc, const char* argv_in[])
     if (par.coh_inc_output) {
         std::cout << "Output: coherent (col 1) and incoherent (col 2) power from "
                   << nReal << " surface realizations" << std::endl;
-        cudaMalloc((void**)&d_sumE, par.nr * sizeof(double2));
-        cudaMalloc((void**)&d_sumP, par.nr * sizeof(double));
+        CUDA_MALLOC((void**)&d_sumE, par.nr * sizeof(double2));
+        CUDA_MALLOC((void**)&d_sumP, par.nr * sizeof(double));
     }
+
+    // Report final tracked host/device allocations after all persistent buffers
+    // have been created. GPU-wide usage also includes CUDA context and library allocations.
+    showMemAlloc();
 
     // copy surface realization r from host to the full-facet device arrays
     auto uploadFacets = [&](int r) {
@@ -1043,7 +1146,7 @@ int main(int argc, const char* argv_in[])
         saveSignalToFile(tmpFile.c_str(), d_sig, par.nr);
         std::error_code ec;
         fs::rename(tmpFile, outFile, ec);   // atomic: a killed run never leaves a half-written s??????.txt
-        if (ec) std::cerr << "\nerror: could not rename " << tmpFile << ": " << ec.message() << std::endl;
+        if (ec) throw std::system_error(ec, "Could not rename temporary output '" + tmpFile + "' to '" + outFile + "'");
         nSimulated++;
 
         // overwrite progress printed to terminal
@@ -1092,12 +1195,56 @@ int main(int argc, const char* argv_in[])
     cudaFree(d_fReflE);
     cudaFree(d_refl_sig);
     cudaFree(d_Ttd); cudaFree(d_Tph); cudaFree(d_Tth);
+    cudaFree(d_TargetTh);
     cudaFree(d_fRefrEI);
     cudaFree(d_fRefrEO);
     cudaFree(d_refr_sig);
     cudaFree(d_sig);
-    cudaFree(d_refr_temp);
+
+    // Additional persistent buffers (including target, chirp, and attenuation data).
+    cudaFree(d_tx); cudaFree(d_ty); cudaFree(d_tz); cudaFree(d_tInApt);
+    cudaFree(d_refr_phasor); cudaFree(d_refr_rbs);
+    cudaFree(d_refl_phasor); cudaFree(d_refl_rbs);
+    cudaFree(d_phasorTrace);
+    cudaFree(d_PTTmp); cudaFree(d_PSurf);
+    cudaFree(d_chirpComplex);
+    cudaFree(d_refl_chirp); cudaFree(d_refr_chirp);
+    cudaFree(d_attXmin); cudaFree(d_attXmax);
+    cudaFree(d_attYmin); cudaFree(d_attYmax);
+    cudaFree(d_attZmin); cudaFree(d_attZmax); cudaFree(d_alphas);
+
+    // These are arrays of independent device allocations, not one device block.
+    for (int s = 0; s < Nstreams; ++s) {
+        cudaFree(d_PTtarg[s]);
+        cudaFree(d_Ptarg[s]);
+        cudaFree(d_Psour[s]);
+        cudaFree(d_refr_temp[s]);
+        cudaFree(d_signalPad[s]);
+        cudaFree(d_kernelPad[s]);
+        cufftDestroy(plans[s]);
+        cudaStreamDestroy(streams[s]);
+    }
+
     if (par.coh_inc_output) { cudaFree(d_sumE); cudaFree(d_sumP); }
 
-    return 0;
+    return SIM_OK;
+    } catch (const std::ios_base::failure& err) {
+        std::cerr << "input file error: " << err.what() << std::endl;
+        return SIM_ERR_NO_INPUT;
+    } catch (const std::system_error& err) {
+        std::cerr << "I/O error: " << err.what() << std::endl;
+        return SIM_ERR_IO;
+    } catch (const CudaAllocationError& err) {
+        std::cerr << "CUDA allocation error: " << err.what() << std::endl;
+        return SIM_ERR_RUNTIME;
+    } catch (const HostAllocationError& err) {
+        std::cerr << "CPU allocation error: " << err.what() << std::endl;
+        return SIM_ERR_RUNTIME;
+    } catch (const std::bad_alloc& err) {
+        std::cerr << "host memory allocation error: " << err.what() << std::endl;
+        return SIM_ERR_RUNTIME;
+    } catch (const std::exception& err) {
+        std::cerr << "error: " << err.what() << std::endl;
+        return SIM_ERR_DATA;
+    }
 }

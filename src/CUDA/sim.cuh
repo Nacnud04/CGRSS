@@ -23,7 +23,7 @@
 #include "chirp.cuh"
 
 
-struct timeval t1, t2;
+extern struct timeval t1, t2;
 
 void startTimer();
 
@@ -31,8 +31,5 @@ void reportTime(const char* msg);
 
 float reportTimeNum();
 
-void reportNewAlloc(int bytes, const char* varName);
 
 void showMemAlloc();
-
-int main(int argc, const char* argv[]);

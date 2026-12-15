@@ -1,6 +1,8 @@
 #pragma once
 
 #include <string>
+#include <stdio.h>
+#include <cuda_runtime.h>
 #include <cuComplex.h>
 
 #include <fstream>
@@ -137,7 +139,7 @@ __host__ void saveSignalToFile(const char* filename, cuFloatComplex* d_sig, int 
 
 __host__ void saveFloatsToFile(const char* filename, float* d_sig, int nr);
 
-int count_lines(FILE* file, int counter_start = 1);
+int count_lines(FILE* file, int counter_start = 0);
 
 __host__ void loadFacetFile(FILE * file, const int totfacets,
                             float* h_fx, float* h_fy, float* h_fz,
