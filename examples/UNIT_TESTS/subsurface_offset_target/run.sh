@@ -1,9 +1,7 @@
 python code/params.py
 
 rm rdrgrm/*.txt
-../../../src/CUDA/sim "inputs/params_5000.json" "inputs/facets.fct" inputs/target5000.txt "rdrgrm/5000"
-#../../../src/CUDA/sim "inputs/params_1000.json" "inputs/facets.fct" inputs/target1000.txt "rdrgrm/1000"
-#../../../src/CUDA/sim "inputs/params_0500.json" "inputs/facets.fct" inputs/target0500.txt "rdrgrm/0500"
-../../../src/CUDA/sim "inputs/params_0250.json" "inputs/facets.fct" inputs/target0250.txt "rdrgrm/0250"
+../../../src/CUDA/build/sim "inputs/params_5000.json" "inputs/facets.fct" inputs/target5000.txt "rdrgrm/5000" --overwrite
+../../../src/CUDA/build/sim "inputs/params_0250.json" "inputs/facets.fct" inputs/target0250.txt "rdrgrm/0250" --overwrite
 
 python code/output.py

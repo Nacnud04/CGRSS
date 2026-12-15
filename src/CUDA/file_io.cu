@@ -47,6 +47,10 @@
 
 using json = nlohmann::json;
 
+
+#define PI 3.14159265358979323846f
+
+
 __host__ SimulationParameters parseSimulationParameters(const std::string& filename) {
     std::ifstream file(filename);
     if (!file.is_open()) {
@@ -177,16 +181,16 @@ __host__ SimulationParameters parseSimulationParameters(const std::string& filen
     std::cout << "Speed in medium 1: " << params.c_1 << " m/s" << std::endl;
     std::cout << "Speed in medium 2: " << params.c_2 << " m/s" << std::endl;
 
-    float eps_pp = params.sig_1 / (2 * 3.14159 * params.f0 * params.eps_0);
+    float eps_pp = params.sig_1 / (2 * PI * params.f0 * params.eps_0);
     float alpha   = sqrt(1 + (eps_pp/params.eps_1)*(eps_pp/params.eps_1)) - 1;
           alpha   = sqrt(0.5 * params.eps_1 * alpha);
-          alpha   = (alpha * 2 * 3.14159) / params.lam;
+          alpha   = (alpha * 2 * PI) / params.lam;
     params.alpha1  = alpha;
 
-    eps_pp = params.sig_2 / (2 * 3.14159 * params.f0 * params.eps_0);
+    eps_pp = params.sig_2 / (2 * PI * params.f0 * params.eps_0);
     alpha   = sqrt(1 + (eps_pp/params.eps_2)*(eps_pp/params.eps_2)) - 1;
     alpha   = sqrt(0.5 * params.eps_2 * alpha);
-    alpha   = (alpha * 2 * 3.14159) / params.lam;
+    alpha   = (alpha * 2 * PI) / params.lam;
     params.alpha2  = alpha;
     if (!std::isfinite(params.c_1) || !std::isfinite(params.c_2) ||
         !std::isfinite(params.nu_1) || !std::isfinite(params.nu_2) ||
@@ -678,10 +682,10 @@ __host__ void loadAttenPrismFile(FILE* file, const int nPrisms,
         if (h_attXmin[row] > h_attXmax[row] || h_attYmin[row] > h_attYmax[row] || h_attZmin[row] > h_attZmax[row])
             throw std::runtime_error("Attenuation geometry line " + std::to_string(row + 1) + ": each minimum bound must be <= its maximum bound.");
 
-        const float eps_pp = conductivity / (2.0f * 3.14159265358979323846f * par.f0 * par.eps_0);
+        const float eps_pp = conductivity / (2.0f * PI * par.f0 * par.eps_0);
         float alpha = std::sqrt(1.0f + (eps_pp / par.eps_2) * (eps_pp / par.eps_2)) - 1.0f;
         alpha = std::sqrt(0.5f * par.eps_2 * alpha);
-        alpha = (alpha * 2.0f * 3.14159265358979323846f) / par.lam;
+        alpha = (alpha * 2.0f * PI) / par.lam;
         if (!std::isfinite(alpha))
             throw std::runtime_error("Attenuation geometry line " + std::to_string(row + 1) + ": calculated attenuation is not finite.");
         h_alphas[row] = alpha;
