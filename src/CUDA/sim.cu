@@ -263,7 +263,7 @@ int main(int argc, const char* argv_in[])
 
     try {
     std::cout << "Using parameter file: " << argv[1] << std::endl;
-    std::cout << "Exporting to: " << argv[4] << std::endl;
+    std::cout << "Exporting to        : " << argv[4] << std::endl;
 
     // Program-level timer: start
     struct timeval prog_t1, prog_t2;
@@ -272,7 +272,7 @@ int main(int argc, const char* argv_in[])
     SimulationParameters par;
     checkFileExists(argv[1]);
     par = parseSimulationParameters(argv[1]);
-
+    printSimulationParameters(argv[1], argv[4], par);
 
     // --- LOAD SOURCES ---
 
@@ -288,7 +288,6 @@ int main(int argc, const char* argv_in[])
         // first open the source file
         const char* source_filename;
         source_filename = par.source_path_file.c_str();
-        std::cout << "Using source file: " << source_filename << std::endl;
         checkFileExists(source_filename);
         InputFile sourceFile = openInputFile(source_filename, "source file");
 
@@ -358,7 +357,6 @@ int main(int argc, const char* argv_in[])
     // first open the target file
     const char* target_filename;
     target_filename = argv[3];
-    std::cout << "Using target file: " << argv[3] << std::endl;
     checkFileExists(target_filename);
     InputFile targetFile = openInputFile(target_filename, "target file");
     const int targetRows = countInputRows(targetFile.get(), "target file");
@@ -425,7 +423,6 @@ int main(int argc, const char* argv_in[])
         std::cout << "Using facet list:     " << argv[2] << " (" << facetFiles.size() << " realizations)" << std::endl;
     } else {
         facetFiles.push_back(argv[2]);
-        std::cout << "Using facet file:     " << argv[2] << std::endl;
     }
     if (facetFiles.size() > static_cast<size_t>(std::numeric_limits<int>::max()))
         throw std::runtime_error("Facet ensemble contains too many files for the simulation's integer indexing.");
@@ -805,7 +802,6 @@ int main(int argc, const char* argv_in[])
         // load file
         const char* rxWindowPosFilename;
         rxWindowPosFilename = par.rxWindowPositionFile.c_str();
-        std::cout << "Using rx window position file: " << rxWindowPosFilename << std::endl;
         checkFileExists(rxWindowPosFilename);
         InputFile rxWindowFile = openInputFile(rxWindowPosFilename, "Rx window position file");
         countInputRows(rxWindowFile.get(), "Rx window position file");

@@ -169,7 +169,6 @@ void genTransmitSignal(float* d_chirp,
     checkCUDAError("genCenteredChirpPadded kernel");
 
     // if there is no windowing, no FFT is needed
-    std::cout << "Window type: " << par.window << std::endl;
     if (par.window == NO_WINDOW) {
         return;
     }

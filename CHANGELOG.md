@@ -8,6 +8,12 @@
 - Added nonzero exit codes for invalid inputs
 - Can choose to overwrite simulated traces with --overwrite
 - Can choose a span of traces to simulate with --start and --end
+- Checks parsed input values for targets, facets, and sources
+- Rejects files with an invalid entry count
+- Detection of empty input files
+- Checks if file opening fails
+- Corrected CPU and GPU memory utilization
+- Validation of input parameters
 
 ## v0.1.1
 - Added CHANGELOG.md

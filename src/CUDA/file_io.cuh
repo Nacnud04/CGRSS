@@ -125,7 +125,8 @@ struct SimulationParameters {
 
 };
 
-
+// PRINT
+__host__ void printSimulationParameters(const std::string& paramFile, const std::string& outputDir, const SimulationParameters& p);
 
 // FUNCTIONS
 
