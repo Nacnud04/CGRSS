@@ -989,31 +989,34 @@ __host__ void loadSourceFile(FILE* file, const int ns,
         throw std::invalid_argument("Source output arrays are null.");
     }
 
-    char line[BUF_SIZE];
-    int row = 0;
-    while (readInputLine(file, line, "Source file", row + 1)) {
-        if (isBlankLine(line)) continue;
-        if (row >= ns) throw std::runtime_error("Source file has more rows than allocated source entries.");
-        const auto fields = splitFields(line, ",");
-        if (fields.size() != 3 && fields.size() != 6) {
-            std::ostringstream message;
-            message << "Source file line " << row + 1 << " has " << fields.size()
-                    << " values; expected exactly 3 or 6.";
-            throw std::runtime_error(message.str());
+    // read file
+    readDataRows(
+        file, ns, "Source file", ",",
+        [&](const auto& fields, int row, int line) {
+            
+            // valid field counts
+            requireAllowedFieldCounts(fields, {3, 6}, "Source file", line);
+
+            // source position parsing
+            h_sx[row] = parseFiniteFloat(fields[0], "Source file", line, 1);
+            h_sy[row] = parseFiniteFloat(fields[1], "Source file", line, 2);
+            h_sz[row] = parseFiniteFloat(fields[2], "Source file", line, 3);
+
+            // default source normal
+            h_snx[row] = 0.0f;
+            h_sny[row] = 0.0f;
+            h_snz[row] = 1.0f;
+
+            // optional source normal
+            if (fields.size() == 6) {
+                h_snx[row] = parseFiniteFloat(fields[3], "Source file", line, 4);
+                h_sny[row] = parseFiniteFloat(fields[4], "Source file", line, 5);
+                h_snz[row] = parseFiniteFloat(fields[5], "Source file", line, 6);
+            }
+        
         }
-        h_sx[row] = parseFiniteFloat(fields[0], "Source file", row + 1, 1);
-        h_sy[row] = parseFiniteFloat(fields[1], "Source file", row + 1, 2);
-        h_sz[row] = parseFiniteFloat(fields[2], "Source file", row + 1, 3);
-        h_snx[row] = 0.0f; h_sny[row] = 0.0f; h_snz[row] = 1.0f;
-        if (fields.size() == 6) {
-            h_snx[row] = parseFiniteFloat(fields[3], "Source file", row + 1, 4);
-            h_sny[row] = parseFiniteFloat(fields[4], "Source file", row + 1, 5);
-            h_snz[row] = parseFiniteFloat(fields[5], "Source file", row + 1, 6);
-        }
-        ++row;
-    }
-    checkReadError(file, "source file");
-    requireExpectedRows(row, ns, "Source file");
+    );
+
 }
 
 __host__ void loadAttenPrismFile(FILE* file, const int nPrisms,
@@ -1022,142 +1025,112 @@ __host__ void loadAttenPrismFile(FILE* file, const int nPrisms,
                                  float* h_attYmin, float* h_attYmax,
                                  float* h_attZmin, float* h_attZmax,
                                  SimulationParameters par) {
-    if (!file) throw std::invalid_argument("Attenuation geometry file handle is null.");
+
+    //  make sure attenuation prism count is valid
     if (nPrisms <= 0) throw std::runtime_error("Attenuation geometry file is empty.");
-    if (!h_alphas || !h_attXmin || !h_attXmax || !h_attYmin || !h_attYmax || !h_attZmin || !h_attZmax)
+    
+    // validate output arrays
+    if (!h_alphas || !h_attXmin || !h_attXmax || !h_attYmin || !h_attYmax || !h_attZmin || !h_attZmax) {
         throw std::invalid_argument("Attenuation geometry output arrays are null.");
-
-    char line[BUF_SIZE];
-    int row = 0;
-    while (readInputLine(file, line, "Attenuation geometry file", row + 1)) {
-        if (isBlankLine(line)) continue;
-        if (row >= nPrisms) throw std::runtime_error("Attenuation geometry file has more rows than allocated prisms.");
-        const auto fields = splitFields(line, ",");
-        if (fields.size() != 7) {
-            std::ostringstream message;
-            message << "Attenuation geometry line " << row + 1 << " has " << fields.size()
-                    << " values; expected exactly 7 (conductivity and six bounds).";
-            throw std::runtime_error(message.str());
-        }
-        const float conductivity = parseFiniteFloat(fields[0], "Attenuation geometry file", row + 1, 1);
-        if (conductivity < 0.0f)
-            throw std::runtime_error("Attenuation geometry line " + std::to_string(row + 1) + ": conductivity must be non-negative.");
-        h_attXmin[row] = parseFiniteFloat(fields[1], "Attenuation geometry file", row + 1, 2);
-        h_attYmin[row] = parseFiniteFloat(fields[2], "Attenuation geometry file", row + 1, 3);
-        h_attZmin[row] = parseFiniteFloat(fields[3], "Attenuation geometry file", row + 1, 4);
-        h_attXmax[row] = parseFiniteFloat(fields[4], "Attenuation geometry file", row + 1, 5);
-        h_attYmax[row] = parseFiniteFloat(fields[5], "Attenuation geometry file", row + 1, 6);
-        h_attZmax[row] = parseFiniteFloat(fields[6], "Attenuation geometry file", row + 1, 7);
-        if (h_attXmin[row] > h_attXmax[row] || h_attYmin[row] > h_attYmax[row] || h_attZmin[row] > h_attZmax[row])
-            throw std::runtime_error("Attenuation geometry line " + std::to_string(row + 1) + ": each minimum bound must be <= its maximum bound.");
-
-        const float eps_pp = conductivity / (2.0f * PI * par.f0 * par.eps_0);
-        float alpha = std::sqrt(1.0f + (eps_pp / par.eps_2) * (eps_pp / par.eps_2)) - 1.0f;
-        alpha = std::sqrt(0.5f * par.eps_2 * alpha);
-        alpha = (alpha * 2.0f * PI) / par.lam;
-        if (!std::isfinite(alpha))
-            throw std::runtime_error("Attenuation geometry line " + std::to_string(row + 1) + ": calculated attenuation is not finite.");
-        h_alphas[row] = alpha;
-        ++row;
     }
-    checkReadError(file, "attenuation geometry file");
-    requireExpectedRows(row, nPrisms, "Attenuation geometry file");
+
+    // read file
+    readDataRows(
+        file, nPrisms, "Attenuation geometry file", ",",
+        [&](const auto& fields, int row, int line){
+
+            // check field count
+            requireFieldCount(fields, 7, "Attenuation geometry file", line);
+
+            // parse conductivity
+            const float conductivity = parseFiniteFloat(
+                fields[0], "Attenuation geometry file", line, 1
+            );
+
+            // make sure conductivity is positive
+            if (conductivity < 0.0f) {
+                throw std::runtime_error("Attenuation geometry line " + std::to_string(line) + ": conductivity must be non-negative.");
+            }
+
+            // prism bounds
+            h_attXmin[row] = parseFiniteFloat(fields[1], "Attenuation geometry file", line, 2);
+            h_attYmin[row] = parseFiniteFloat(fields[2], "Attenuation geometry file", line, 3);
+            h_attZmin[row] = parseFiniteFloat(fields[3], "Attenuation geometry file", line, 4);
+            h_attXmax[row] = parseFiniteFloat(fields[4], "Attenuation geometry file", line, 5);
+            h_attYmax[row] = parseFiniteFloat(fields[5], "Attenuation geometry file", line, 6);
+            h_attZmax[row] = parseFiniteFloat(fields[6], "Attenuation geometry file", line, 7);
+
+            // make sure prism bounds make sense
+            if (h_attXmin[row] > h_attXmax[row] ||
+                h_attYmin[row] > h_attYmax[row] ||
+                h_attZmin[row] > h_attZmax[row]) {
+                throw std::runtime_error("Attenuation geometry line " +
+                    std::to_string(line) + ": each minimum bound must be <= its maximum bound.");
+            }
+
+            // attenuation calculation
+            const float eps_pp = conductivity / (2.0f * PI * par.f0 * par.eps_0);
+            float alpha = std::sqrt(
+                1.0f + (eps_pp / par.eps_2) *
+                (eps_pp / par.eps_2)) - 1.0f;
+            alpha = std::sqrt(0.5f * par.eps_2 * alpha);
+            alpha = (alpha * 2.0f * PI) / par.lam;
+
+            // make sure attenuation is valid
+            if (!std::isfinite(alpha)) {
+                throw std::runtime_error("Attenuation geometry line " +
+                    std::to_string(line) + ": calculated attenuation is not finite.");
+            }
+
+            h_alphas[row] = alpha;
+        }
+    );
 }
 
 __host__ void loadRxWindowPositions(FILE* file,
                                     const int ns,
                                     float* h_rx_window_positions) {
-    if (!file) throw std::invalid_argument("Rx window position file handle is null.");
-    if (ns <= 0 || !h_rx_window_positions)
+    
+    // make sure everything is valid
+    if (ns <= 0 || !h_rx_window_positions) {
         throw std::invalid_argument("Rx window positions require a positive source count and output array.");
-
-    char line[BUF_SIZE];
-    int row = 0;
-    while (readInputLine(file, line, "Rx window position file", row + 1)) {
-        if (isBlankLine(line)) continue;
-        if (row >= ns) throw std::runtime_error("Rx window position file has more rows than sources.");
-        const auto fields = splitFields(line, ",");
-        if (fields.size() != 1) {
-            std::ostringstream message;
-            message << "Rx window position file line " << row + 1 << " has " << fields.size()
-                    << " values; expected exactly 1.";
-            throw std::runtime_error(message.str());
-        }
-        h_rx_window_positions[row] = parseFiniteFloat(fields[0], "Rx window position file", row + 1, 1);
-        ++row;
     }
-    checkReadError(file, "Rx window position file");
-    requireExpectedRows(row, ns, "Rx window position file");
+
+    readDataRows(
+        file, ns, "Rx window file", ",", 
+        [&](const auto& fields, int row, int line) {
+            // read fields
+            requireFieldCount(fields, 1, "Rx window file", line);
+            // parse window position
+            h_rx_window_positions[row] = parseFiniteFloat(
+                fields[0], "Rx window file", line, 1
+            );
+        }
+    );
 }
 
-__host__ void remove_s_txt_files(const std::string& dir)
-{
-    DIR* dp = opendir(dir.c_str());
-    if (!dp) {
-        std::cerr << "Invalid directory\n";
-        return;
-    }
 
-    struct dirent* entry;
-    while ((entry = readdir(dp)) != nullptr) {
-
-        // Skip "." and ".."
-        if (strcmp(entry->d_name, ".") == 0 ||
-            strcmp(entry->d_name, "..") == 0)
-            continue;
-
-        std::string filename(entry->d_name);
-
-        // Must start with 's'
-        if (filename.empty() || filename[0] != 's')
-            continue;
-
-        // Must end with ".txt"
-        if (filename.size() < 5 ||
-            filename.substr(filename.size() - 4) != ".txt")
-            continue;
-
-        // Build full path
-        std::string fullpath = dir + "/" + filename;
-
-        // Remove file
-        if (unlink(fullpath.c_str()) == 0) {
-            std::cout << "Clearing write directory... Removed: "
-                      << fullpath << "         \r";
-        }
-    }
-
-    closedir(dp);
-    std::cout << "\n" << std::endl;
-}
 
 
 
 __host__ void loadGainFile(FILE* file, const int ns,
                            float* h_gRefl, float* h_gRefr) {
-    if (!file) throw std::invalid_argument("Gain file handle is null.");
-    if (ns <= 0 || !h_gRefl || !h_gRefr)
+    
+    // ensure everything is valid
+    if (ns <= 0 || !h_gRefl || !h_gRefr) {
         throw std::invalid_argument("Gain file requires a positive source count and output arrays.");
-
-    char line[BUF_SIZE];
-    int row = 0;
-    while (readInputLine(file, line, "Gain file", row + 1)) {
-        if (isBlankLine(line)) continue;
-        if (row >= ns) throw std::runtime_error("Gain file has more rows than sources.");
-        const auto fields = splitFields(line, ",");
-        if (fields.size() != 2) {
-            std::ostringstream message;
-            message << "Gain file line " << row + 1 << " has " << fields.size()
-                    << " values; expected exactly 2 (surface gain, subsurface gain).";
-            throw std::runtime_error(message.str());
-        }
-        h_gRefl[row] = parseFiniteFloat(fields[0], "Gain file", row + 1, 1);
-        h_gRefr[row] = parseFiniteFloat(fields[1], "Gain file", row + 1, 2);
-        ++row;
     }
-    checkReadError(file, "gain file");
-    requireExpectedRows(row, ns, "Gain file");
-    std::cout << "Gain file loaded successfully with " << row << " entries." << std::endl;
+
+    readDataRows(
+        file, ns, "Gain file", ",",
+        [&](const auto& fields, int row, int line) {
+            // check field count
+            requireFieldCount(fields, 2, "Gain file", line);
+            // parse gain values
+            h_gRefl[row] = parseFiniteFloat(fields[0], "Gain file", line, 1);
+            h_gRefr[row] = parseFiniteFloat(fields[1], "Gain file", line, 2);
+        }
+    );
 }
 
 
@@ -1252,3 +1225,47 @@ void debugSaveSignal(const char* outdir,
 
 }
 
+
+// ------------------------------------------------------------------------------------------------
+// DIRECTORY CLEANUP
+
+__host__ void remove_s_txt_files(const std::string& dir)
+{
+    DIR* dp = opendir(dir.c_str());
+    if (!dp) {
+        std::cerr << "Invalid directory\n";
+        return;
+    }
+
+    struct dirent* entry;
+    while ((entry = readdir(dp)) != nullptr) {
+
+        // Skip "." and ".."
+        if (strcmp(entry->d_name, ".") == 0 ||
+            strcmp(entry->d_name, "..") == 0)
+            continue;
+
+        std::string filename(entry->d_name);
+
+        // Must start with 's'
+        if (filename.empty() || filename[0] != 's')
+            continue;
+
+        // Must end with ".txt"
+        if (filename.size() < 5 ||
+            filename.substr(filename.size() - 4) != ".txt")
+            continue;
+
+        // Build full path
+        std::string fullpath = dir + "/" + filename;
+
+        // Remove file
+        if (unlink(fullpath.c_str()) == 0) {
+            std::cout << "Clearing write directory... Removed: "
+                      << fullpath << "         \r";
+        }
+    }
+
+    closedir(dp);
+    std::cout << "\n" << std::endl;
+}
