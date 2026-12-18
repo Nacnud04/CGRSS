@@ -1137,74 +1137,98 @@ __host__ void loadGainFile(FILE* file, const int ns,
 // ------------------------------------------------------------------------------------------------
 // FILE WRITING
 
-// save a complex waveform to a file
-__host__ void saveSignalToFile(const char* filename, cuFloatComplex* d_sig, int nr) {
-    if (filename == nullptr || d_sig == nullptr || nr <= 0)
-        throw std::invalid_argument("saveSignalToFile: filename, device signal, and positive sample count are required.");
+// namespace for file writing utilities
+namespace {
 
-    const size_t bytes = static_cast<size_t>(nr) * sizeof(cuFloatComplex);
-    std::unique_ptr<cuFloatComplex, decltype(&std::free)> h_sig(
-        static_cast<cuFloatComplex*>(std::malloc(bytes)), &std::free);
-    if (!h_sig) throw std::bad_alloc();
-
-    cudaError_t status = cudaMemcpy(h_sig.get(), d_sig, bytes, cudaMemcpyDeviceToHost);
-    if (status != cudaSuccess)
-        throw std::runtime_error(std::string("saveSignalToFile: cudaMemcpy failed: ") + cudaGetErrorString(status));
-
-    errno = 0;
-    std::unique_ptr<FILE, decltype(&std::fclose)> out(std::fopen(filename, "w"), &std::fclose);
-    if (!out)
-        throw std::system_error(errno, std::generic_category(), std::string("Could not open output file '") + filename + "'");
-
-    for (int i = 0; i < nr; ++i) {
-        errno = 0;
-        if (std::fprintf(out.get(), "%e %e\n", cuCrealf(h_sig.get()[i]), cuCimagf(h_sig.get()[i])) < 0) {
+    // write a single floating point sample
+    void writeSample(FILE* file, float value) {
+        if (std::fprintf(file, "%e\n", value) < 0){
             const int writeErr = errno ? errno : EIO;
-            throw std::system_error(writeErr, std::generic_category(),
-                                    std::string("Failed while writing output file '") + filename + "'");
+            throw std::system_error(
+                writeErr, std::generic_category(), "Failed to write floating point sample."
+            );
         }
     }
-    errno = 0;
-    if (std::fclose(out.release()) != 0) {
-        const int closeErr = errno ? errno : EIO;
-        throw std::system_error(closeErr, std::generic_category(),
-                                std::string("Failed to close output file '") + filename + "'");
+
+    // write a single complex sample
+    void writeSample(FILE* file, cuFloatComplex value) {
+        if (std::fprintf(file, "%e %e\n", cuCrealf(value), cuCimagf(value)) < 0) {
+            const int writeErr = errno ? errno : EIO;
+            throw std::system_error(
+                writeErr, std::generic_category(), "Failed to write complex sample."
+            );
+        }
     }
+
+    // save device array to a text file
+    // supports floats and cuFloatComplex
+    template<typename T>
+    void saveDeviceArrayToFile(const char* filename, const T* d_data, int count) {
+        
+        // validate input arguments
+        if (filename == nullptr || d_data == nullptr || count <= 0){
+            throw std::invalid_argument(
+                "saveDeviceArrayToFile: filename, device, pointer and positive sample count are required."
+            );
+        }
+
+        // allocate host memory
+        const size_t bytes = static_cast<size_t>(count) * sizeof(T);
+        
+        std::unique_ptr<T, decltype(&std::free)> h_data(
+            static_cast<T*>(std::malloc(bytes)), &std::free
+        );
+
+        if (!h_data) {throw std::bad_alloc();}
+
+        // copy device to host
+        const cudaError_t status = cudaMemcpy(
+            h_data.get(), d_data, bytes, cudaMemcpyDeviceToHost
+        );
+        if (status != cudaSuccess) {
+            throw std::runtime_error(std::string(
+                "saveDeviceArrayToFile: cudaMemcpy failed:"
+            ) + cudaGetErrorString(status));
+        }
+
+        // open output file
+        errno = 0;
+        std::unique_ptr<FILE, decltype(&std::fclose)> out(
+            std::fopen(filename, "w"), &std::fclose
+        );
+        if (!out) {
+            const int openErr = errno ? errno : EIO;
+            throw std::system_error(openErr, std::generic_category(), 
+                std::string("Count not open output file '") + filename + "'"
+            );
+        }
+
+        // write all samples
+        for (int i = 0; i < count; ++i) {
+            errno = 0;
+            writeSample(out.get(), h_data.get()[i]);
+        }
+
+        // close and check for errors
+        errno = 0;
+        if (std::fclose(out.release()) != 0) {
+            const int closeErr = errno ? errno : EIO;
+            throw std::system_error(closeErr, std::generic_category(),
+                std::string("Failed to close output file '") + filename + "'"
+            );
+        }
+    }
+
+} // namespace
+
+// save a complex waveform to a file
+__host__ void saveSignalToFile(const char* filename, cuFloatComplex* d_sig, int nr) {
+    saveDeviceArrayToFile(filename, d_sig, nr);
 }
 
 // save a float waveform to a file
 __host__ void saveFloatsToFile(const char* filename, float* d_sig, int nr) {
-    if (filename == nullptr || d_sig == nullptr || nr <= 0)
-        throw std::invalid_argument("saveFloatsToFile: filename, device signal, and positive sample count are required.");
-
-    const size_t bytes = static_cast<size_t>(nr) * sizeof(float);
-    std::unique_ptr<float, decltype(&std::free)> h_sig(
-        static_cast<float*>(std::malloc(bytes)), &std::free);
-    if (!h_sig) throw std::bad_alloc();
-
-    cudaError_t status = cudaMemcpy(h_sig.get(), d_sig, bytes, cudaMemcpyDeviceToHost);
-    if (status != cudaSuccess)
-        throw std::runtime_error(std::string("saveFloatsToFile: cudaMemcpy failed: ") + cudaGetErrorString(status));
-
-    errno = 0;
-    std::unique_ptr<FILE, decltype(&std::fclose)> out(std::fopen(filename, "w"), &std::fclose);
-    if (!out)
-        throw std::system_error(errno, std::generic_category(), std::string("Could not open output file '") + filename + "'");
-
-    for (int i = 0; i < nr; ++i) {
-        errno = 0;
-        if (std::fprintf(out.get(), "%e\n", h_sig.get()[i]) < 0) {
-            const int writeErr = errno ? errno : EIO;
-            throw std::system_error(writeErr, std::generic_category(),
-                                    std::string("Failed while writing output file '") + filename + "'");
-        }
-    }
-    errno = 0;
-    if (std::fclose(out.release()) != 0) {
-        const int closeErr = errno ? errno : EIO;
-        throw std::system_error(closeErr, std::generic_category(),
-                                std::string("Failed to close output file '") + filename + "'");
-    }
+    saveDeviceArrayToFile(filename, d_sig, nr);
 }
 
 void debugSaveSignal(const char* outdir,
