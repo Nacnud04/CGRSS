@@ -14,6 +14,7 @@
 - Checks if file opening fails
 - Corrected CPU and GPU memory utilization
 - Validation of input parameters
+- Major refactor of `src/CUDA/file_io.cu`
 
 ## v0.1.1
 - Added CHANGELOG.md

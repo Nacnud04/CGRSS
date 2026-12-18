@@ -172,7 +172,7 @@ __host__ void loadAttenPrismFile(FILE* file, const int nPrisms,
                                  float* h_attXmin, float* h_attXmax,
                                  float* h_attYmin, float* h_attYmax,
                                  float* h_attZmin, float* h_attZmax,
-                                 SimulationParameters par);
+                                 const SimulationParameters& par);
 
 __host__ void loadRxWindowPositions(FILE* file,
                                     const int ns,
