@@ -34,6 +34,16 @@ enum WindowTypes {
 };
 
 
+// parameter constraints
+enum class FloatConstraint{
+    Finite,
+    NonNegative,
+    Positive,
+    NonZero,
+    GeqOne,
+};
+
+
 struct SimulationParameters {
 
     float c = 299792458.0f; // speed of light in m/s

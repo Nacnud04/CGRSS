@@ -54,84 +54,92 @@ using json = nlohmann::json;
 #define PI 3.14159265358979323846f
 
 
-// parse simulation parameter from JSON file and return param struct
-__host__ SimulationParameters parseSimulationParameters(const std::string& filename) {
-    std::ifstream file(filename);
+// check float against constraints
+void checkFloatConstraints(
+    const float value, const char* key, FloatConstraint constraint) {
+    if (!std::isfinite(value)) {
+        throw std::runtime_error(std::string(key) + " must be finite.");
+    }
+    if (constraint == FloatConstraint::Positive && value <= 0.0f) {
+        throw std::runtime_error(std::string(key) + " must be positive.");
+    }
+    if (constraint == FloatConstraint::NonNegative && value < 0.0f) {
+        throw std::runtime_error(std::string(key) + " must be non-negative.");
+    }
+    if (constraint == FloatConstraint::NonZero && value == 0.0) {
+        throw std::runtime_error(std::string(key) + " must be non-zero.");
+    }
+    if (constraint == FloatConstraint::GeqOne && value < 1.0) {
+        throw std::runtime_error(std::string(key) + " must be greater than or equal to one.");
+    }
+}
+
+
+// tool to load and validate parameters from json
+float getRequiredFloat(
+    const json& j, const char* key, FloatConstraint constraint) {
     
-    // check if file was able to be opened
-    if (!file.is_open()) {
-        throw std::ios_base::failure("Could not open JSON file: " + filename);
-    }
+    // get float
+    const float value = j.at(key).get<float>();
 
-    // make sure json can be parsed successfully
-    json j;
-    try {
-        file >> j;
-    } catch (const json::exception& e) {
-        throw std::runtime_error("Invalid JSON in '" + filename + "': " + e.what());
-    }
-    if (!j.is_object()) {
-        throw std::runtime_error("Invalid parameter file '" + filename + "': the JSON root must be an object.");
-    }
+    // check constraints
+    checkFloatConstraints(value, key, constraint);
 
-    SimulationParameters params;
+    return value;
 
-    // validation helper. used before values are assigned or used in calculations
-    auto requireFinite = [](float value, const char* name) {
-        if (!std::isfinite(value)) {
-            throw std::runtime_error(std::string("Invalid parameter '") + name + "': value must be finite.");
-        }
-    };
+}
 
-    // load source geometry
+// equivalent but for optional parameters
+float getOptionalFloat(
+    const json& j, const char* key, FloatConstraint constraint, const float default_val) {
+    
+    // get float or default value if unpopulated
+    const float value = j.value(key, default_val);
+
+    // check constraints
+    checkFloatConstraints(value, key, constraint);
+
+    return value;
+
+}
+
+
+// parse just the source parameters
+__host__ void ParseSourceParameters(const json& j, SimulationParameters& params) {
+
+    // start with simulation geometry
     params.source_path_file = j.value("source_path_file", std::string("NONE"));
-
     if (params.source_path_file == "NONE") {
         std::cout << "No source geometry file found, using linear source spacing along x." << std::endl;
-        params.sy = j["sy"];
-        params.sz = j["sz"];
-        params.sx0 = j["sx0"];
-        params.sdx = j["sdx"];
-        params.ns  = j["ns"];
-        if (params.ns <= 0) throw std::runtime_error("Invalid parameter 'ns': must be greater than zero when no source file is supplied.");
-        requireFinite(params.sx0, "sx0");
-        requireFinite(params.sdx, "sdx");
-        requireFinite(params.sy, "sy");
-        requireFinite(params.sz, "sz");
+        params.sy  = getRequiredFloat(j,  "sy", FloatConstraint::Finite);
+        params.sz  = getRequiredFloat(j,  "sz", FloatConstraint::Finite);
+        params.sx0 = getRequiredFloat(j, "sx0", FloatConstraint::Finite);
+        params.sdx = getRequiredFloat(j, "sdx", FloatConstraint::Finite);
+        params.ns  = getRequiredFloat(j,  "ns", FloatConstraint::Positive);
     }
+    
+    // source normal multiplier
+    params.source_normal_multiplier = getOptionalFloat(
+        j, "source_normal_multiplier", FloatConstraint::Finite, 1.0f
+    );
 
-    // multiplier to source normal vector (if exists)
-    params.source_normal_multiplier = j.value("source_normal_multiplier", 1.0f);
-    if (!std::isfinite(params.source_normal_multiplier))
-        throw std::runtime_error("Invalid parameter 'source_normal_multiplier': value must be finite.");
+    // source altitude
+    // this is used when estimating facet count for non z-oriented normals
+    params.altitude = getOptionalFloat(
+        j, "altitude", FloatConstraint::NonNegative, 0.0f
+    );
+    
+    // radar system parameters
+    params.f0       = getRequiredFloat(j, "frequency", FloatConstraint::Positive   );
+    params.B        = getRequiredFloat(j, "bandwidth", FloatConstraint::Positive   );
+    params.P        = getRequiredFloat(j,     "power", FloatConstraint::NonNegative);
+    params.aperture = getRequiredFloat(j,  "aperture", FloatConstraint::Positive   );
 
-    // source altitude (used for facet memory allocation)
-    params.altitude = j.value("altitude", 0.0f);
-    if (!std::isfinite(params.altitude) || params.altitude < 0.0f)
-        throw std::runtime_error("Invalid parameter 'altitude': must be finite and non-negative.");
-
-    // source function params
-    params.f0 = j["frequency"];
-    params.B = j["bandwidth"];
-    params.P = j["power"];
-    params.aperture = j["aperture"];
-
-    // validate source function params
-    requireFinite(params.f0, "frequency");
-    requireFinite(params.B, "bandwidth");
-    requireFinite(params.P, "power");
-    requireFinite(params.aperture, "aperture");
-    if (params.f0 <= 0.0f) throw std::runtime_error("Invalid parameter 'frequency': must be greater than zero.");
-    if (params.B <= 0.0f) throw std::runtime_error("Invalid parameter 'bandwidth': must be greater than zero.");
-    if (params.P < 0.0f) throw std::runtime_error("Invalid parameter 'power': must be non-negative.");
-    if (params.aperture <= 0.0f) throw std::runtime_error("Invalid parameter 'aperture': must be greater than zero.");
-
-    // load gain
-    // first check for gain pattern file
+    // system gains
     params.gainFile = j.value("gain_pattern_file", std::string("NONE"));
     if (params.gainFile == "NONE") {
-        params.Grefr = j["subsurface_gain"];
-        params.Grefl = j["surface_gain"];
+        params.Grefr = getRequiredFloat(j, "subsurface_gain", FloatConstraint::Finite);
+        params.Grefl = getRequiredFloat(j,    "surface_gain", FloatConstraint::Finite);
     } else {
         std::cout << "Gain pattern file found: " << params.gainFile << std::endl;
         // Per-source gains are loaded later; initialize these scalar fallbacks.
@@ -139,138 +147,7 @@ __host__ SimulationParameters parseSimulationParameters(const std::string& filen
         params.Grefl = 0.0f;
     }
 
-    // compute the range resolution from bandwidth
-    params.rng_res = params.c / params.B;
-    params.lam = params.c / params.f0;
-    params.k = 2 * params.pi / params.lam;
-
-    // make sure gains are finite
-    if (params.gainFile == "NONE") {
-        requireFinite(params.Grefr, "subsurface_gain");
-        requireFinite(params.Grefl, "surface_gain");
-    }
-
-    // compute linear gains from dB values
-    params.Grefr_lin = pow(10, params.Grefr / 10.f);
-    params.Grefl_lin = pow(10, params.Grefl / 10.f);
-
-    // make sure computed parameters are finite
-    if (!std::isfinite(params.lam) || !std::isfinite(params.k) ||
-        !std::isfinite(params.rng_res) || !std::isfinite(params.Grefr_lin) ||
-        !std::isfinite(params.Grefl_lin))
-        throw std::runtime_error("Invalid simulation parameters: derived frequency, wavelength, range resolution, or gain is not finite.");
-
-    params.rms_h = j["rms_height"]; // sub-facet RMS height
-    params.buff = j["buff"]; // buffer factor onto illuminated facet count
-
-    // bulk material properties
-    params.eps_1 = j["eps_1"];
-    params.eps_2 = j["eps_2"];
-    params.sig_1 = j["sig_1"];
-    params.sig_2 = j["sig_2"];
-
-    // material properties must be finite
-    requireFinite(params.rms_h, "rms_height");
-    requireFinite(params.buff, "buff");
-    requireFinite(params.eps_1, "eps_1");
-    requireFinite(params.eps_2, "eps_2");
-    requireFinite(params.sig_1, "sig_1");
-    requireFinite(params.sig_2, "sig_2");
-    if (params.rms_h < 0.0f) throw std::runtime_error("Invalid parameter 'rms_height': must be non-negative.");
-    if (params.buff < 0.0f) throw std::runtime_error("Invalid parameter 'buff': must be non-negative.");
-    if (params.eps_1 <= 0.0f || params.eps_2 <= 0.0f)
-        throw std::runtime_error("Invalid parameters 'eps_1' and 'eps_2': relative permittivity must be greater than zero.");
-    if (params.sig_1 < 0.0f || params.sig_2 < 0.0f)
-        throw std::runtime_error("Invalid parameters 'sig_1' and 'sig_2': conductivity must be non-negative.");
-    
-    params.ks = params.k * params.rms_h; // EM roughness parameter
-
-    // wavespeeds and attenuation coefficients
-    params.c_1 = params.c / sqrt(params.eps_1);
-    params.c_2 = params.c / sqrt(params.eps_2);
-    params.nu_1 = params.nu0 / sqrt(params.eps_1);
-    params.nu_2 = params.nu0 / sqrt(params.eps_2);
-
-    // attenuation coefficient for medium 1 and 2 (nepers per meter)
-    float eps_pp = params.sig_1 / (2 * PI * params.f0 * params.eps_0);
-    float alpha   = sqrt(1 + (eps_pp/params.eps_1)*(eps_pp/params.eps_1)) - 1;
-          alpha   = sqrt(0.5 * params.eps_1 * alpha);
-          alpha   = (alpha * 2 * PI) / params.lam;
-    params.alpha1  = alpha;
-
-    eps_pp = params.sig_2 / (2 * PI * params.f0 * params.eps_0);
-    alpha   = sqrt(1 + (eps_pp/params.eps_2)*(eps_pp/params.eps_2)) - 1;
-    alpha   = sqrt(0.5 * params.eps_2 * alpha);
-    alpha   = (alpha * 2 * PI) / params.lam;
-    params.alpha2  = alpha;
-
-    // make sure wavespeeds and attenuation coefficients are finite
-    if (!std::isfinite(params.c_1) || !std::isfinite(params.c_2) ||
-        !std::isfinite(params.nu_1) || !std::isfinite(params.nu_2) ||
-        !std::isfinite(params.alpha1) || !std::isfinite(params.alpha2))
-        throw std::runtime_error("Invalid material parameters: derived wave speeds or attenuation are not finite.");
-
-    // receive window parameters
-    params.smpl = j["rx_sample_rate"];
-    const float rxWindowM = j["rx_window_m"];
-    requireFinite(params.smpl, "rx_sample_rate");
-    requireFinite(rxWindowM, "rx_window_m");
-    if (params.smpl <= 0.0f)
-        throw std::runtime_error("Invalid parameter 'rx_sample_rate': must be greater than zero.");
-    if (rxWindowM <= 0.0f)
-        throw std::runtime_error("Invalid parameter 'rx_window_m': must be greater than zero.");
-
-    params.rxWindowPositionFile = j.value("rx_window_position_file", std::string("NONE"));
-
-    // compute receive window sample count and spacing
-    const double nrExact = (static_cast<double>(rxWindowM) / 299792480.0) * params.smpl;
-    if (!std::isfinite(nrExact) || nrExact < 1.0 || nrExact > static_cast<double>(std::numeric_limits<int>::max() / 2))
-        throw std::runtime_error("Invalid parameters 'rx_window_m' and 'rx_sample_rate': calculated sample count is outside the supported range (must also permit 2*nr padding).");
-    params.nr  = static_cast<decltype(params.nr)>(nrExact);
-    if (params.nr < 1)
-        throw std::runtime_error("Invalid parameters 'rx_window_m' and 'rx_sample_rate': calculated sample count is zero.");
-    params.dr  = rxWindowM / static_cast<float>(params.nr);
-    params.dt  = params.dr / 299792458.0f;
-    if (!std::isfinite(params.dr) || !std::isfinite(params.dt) || !std::isfinite(params.ks))
-        throw std::runtime_error("Invalid simulation parameters: derived range/time spacing or roughness parameter is not finite.");
-
-    if (params.rxWindowPositionFile == "NONE") {
-        params.rst = float(j["rx_window_offset_m"]);
-        requireFinite(params.rst, "rx_window_offset_m");
-        const float rxWindowEnd = params.rst + rxWindowM;
-        requireFinite(rxWindowEnd, "rx_window_offset_m + rx_window_m");
-        std::cout << "Sampling window: " << params.rst << " to " << rxWindowEnd << " m, ";
-    } else {
-        params.rst = 0.0f; // overriden by positions in file later
-    }
-
-    // load facet params
-    params.fs = j["fs"];
-    requireFinite(params.fs, "fs");
-    if (params.fs <= 0.0f) throw std::runtime_error("Invalid parameter 'fs': must be greater than zero.");
-
-    // target reradiation function
-    params.target_size = j.value("target_size", params.fs);
-    requireFinite(params.target_size, "target_size");
-    if (params.target_size <= 0.0f) throw std::runtime_error("Invalid parameter 'target_size': must be greater than zero.");
-    params.rerad_funct = j["rerad_funct"];
-
-    // attenuation geometry file
-    params.atten_geom_path = j.value("attenuation_geometry_file", std::string("NONE"));
-
-    // parse roughness model
-    std::string model = j.value("roughness_model", std::string("simple_backscatter"));
-    if (model == "specular") {
-        params.roughness_model = SPECULAR;
-    } else if (model == "coherent_specular") {
-        params.roughness_model = COHERENT_SPECULAR;
-    } else if (model == "simple_backscatter") {
-        params.roughness_model = SIMPLE_BACKSCATTER;
-    } else {
-        throw std::runtime_error("Unknown roughness_model: " + model);
-    }
-
-    // parse windowing types
+    // window on transimt chirp
     std::string window = j.value("chirp_window", std::string("none"));
     if (window == "none") {
         params.window = NO_WINDOW;
@@ -286,6 +163,95 @@ __host__ SimulationParameters parseSimulationParameters(const std::string& filen
         throw std::runtime_error("Unknown chirp windowing type: " + window);
     }
 
+}
+
+
+// parse scattering parameters
+__host__ void ParseScatterParameters(const json& j, SimulationParameters& params) {
+
+    // sub-facet RMS height
+    params.rms_h = getOptionalFloat(j, "rms_height", FloatConstraint::NonNegative, 0.0f);
+
+    // illuminated facet estimation buffer
+    params.buff  = getOptionalFloat(j, "buff", FloatConstraint::GeqOne, 1.1f);
+
+    // facet size
+    params.fs = getRequiredFloat(j, "fs", FloatConstraint::Positive);
+
+    // target facet size
+    params.target_size = getOptionalFloat(j, "target_size", FloatConstraint::Positive, params.fs);
+    params.rerad_funct = j["rerad_funct"];
+
+    // parse roughness model
+    std::string model = j.value("roughness_model", std::string("simple_backscatter"));
+    if (model == "specular") {
+        params.roughness_model = SPECULAR;
+    } else if (model == "coherent_specular") {
+        params.roughness_model = COHERENT_SPECULAR;
+    } else if (model == "simple_backscatter") {
+        params.roughness_model = SIMPLE_BACKSCATTER;
+    } else {
+        throw std::runtime_error("Unknown roughness_model: " + model);
+    }
+
+}
+
+
+// parse material parameters
+__host__ void ParseMaterialParameters(const json& j, SimulationParameters& params) {
+
+    // bulk material properties
+    params.eps_1 = getRequiredFloat(j, "eps_1", FloatConstraint::Positive);
+    params.eps_2 = getRequiredFloat(j, "eps_2", FloatConstraint::Positive);
+    params.sig_1 = getRequiredFloat(j, "sig_1", FloatConstraint::NonNegative);
+    params.sig_2 = getRequiredFloat(j, "sig_2", FloatConstraint::NonNegative);
+
+    // attenuation geometry file
+    params.atten_geom_path = j.value("attenuation_geometry_file", std::string("NONE"));
+
+}
+
+
+// parse window parameters
+__host__ void ParseWindowParameters(const json& j, SimulationParameters& params) {
+
+    // parse window parameters
+    params.smpl = getRequiredFloat(j, "rx_sample_rate", FloatConstraint::Positive);
+    const float rxWindowM = getRequiredFloat(j, "rx_window_m", FloatConstraint::Positive);
+
+    // check for an rx opening window file
+    params.rxWindowPositionFile = j.value("rx_window_position_file", std::string("NONE"));
+
+    // rx window start and end
+    if (params.rxWindowPositionFile == "NONE") {
+        params.rst = getRequiredFloat(j, "rx_window_offset_m", FloatConstraint::NonNegative);
+        const float rxWindowEnd = params.rst + rxWindowM;
+        std::cout << "Sampling window: " << params.rst << " to " << rxWindowEnd << " m, ";
+    } else {
+        params.rst = 0.0f; // overriden by positions in file later
+    }
+
+    // compute receive window sample count
+    const double nrExact = (static_cast<double>(rxWindowM) / params.c) * params.smpl;
+    params.nr  = static_cast<decltype(params.nr)>(nrExact);
+    // make sure the receive window has at lease one sample
+    if (params.nr < 1) {
+        throw std::runtime_error("Invalid parameters 'rx_window_m' and 'rx_sample_rate': calculated sample count is zero.");
+    }
+
+    // compute sample spacing
+    params.dr  = rxWindowM / static_cast<float>(params.nr);
+    params.dt  = params.dr / 299792458.0f;
+    // check if valid
+    if (!std::isfinite(params.dr) || !std::isfinite(params.dt) || !std::isfinite(params.ks)) {
+        throw std::runtime_error("Invalid simulation parameters: derived range/time spacing or roughness parameter is not finite.");
+    }
+
+}
+
+// processing parameters
+__host__ void ParseProcessingParameters(const json& j, SimulationParameters& params) {
+
     // processing parameters
     params.convolution = j["convolution"];
     params.convolution_linear = j["convolution_linear"];
@@ -295,10 +261,99 @@ __host__ SimulationParameters parseSimulationParameters(const std::string& filen
     params.fresnel = j.value("fresnel", false); // restrict processing domain to fresnel zone?
 
     // enable split of output into a coherent and incoherent power
-    params.coh_inc_output = j.value("coherent_incoherent_output", false); // write [P_coh P_inc] instead of [Re Im]
+    // output will instead be [P_coh P_inc] as opposed to [Re Im]
+    params.coh_inc_output = j.value("coherent_incoherent_output", false); 
 
     // debug parameters
     params.debug_surface = j.value("debug_surface", false);
+
+}
+
+// calculate attenuation
+float calculateAttenuation(
+    float conductivity, float permittivity, float frequency,
+    float vacuumPermittivity, float wavelength
+) {
+    const float eps_pp = conductivity / (2.0f * PI * frequency * vacuumPermittivity);
+    const float ratio  = eps_pp / permittivity;
+    const float alpha  = std::sqrt(
+        0.5f * permittivity * (std::sqrt(1.0f + ratio * ratio) - 1.0f)
+    );
+    return alpha * 2.0f * PI / wavelength;
+}
+
+// computed simulation parameters
+__host__ void ComputeParameters(const json& j, SimulationParameters& params) {
+
+    // compute the range resolution from bandwidth
+    params.rng_res = params.c / params.B;
+    params.lam = params.c / params.f0;
+    params.k = 2 * params.pi / params.lam;
+
+    // compute linear gains from dB values
+    params.Grefr_lin = pow(10, params.Grefr / 10.f);
+    params.Grefl_lin = pow(10, params.Grefl / 10.f);
+
+    // make sure computed parameters are finite
+    if (!std::isfinite(params.lam) || !std::isfinite(params.k) ||
+        !std::isfinite(params.rng_res) || !std::isfinite(params.Grefr_lin) ||
+        !std::isfinite(params.Grefl_lin)) {
+        throw std::runtime_error("Invalid simulation parameters: derived frequency, wavelength, range resolution, or gain is not finite.");
+    }
+
+    // EM roughness
+    params.ks = params.k * params.rms_h;
+
+    // wavespeeds and attenuation coefficients
+    params.c_1 = params.c / sqrt(params.eps_1);
+    params.c_2 = params.c / sqrt(params.eps_2);
+    params.nu_1 = params.nu0 / sqrt(params.eps_1);
+    params.nu_2 = params.nu0 / sqrt(params.eps_2);
+
+    // attenuation coefficient for medium 1 and 2 (nepers per meter)
+    params.alpha1  = calculateAttenuation(
+        params.sig_1, params.eps_1, params.f0, params.eps_0, params.lam
+    );
+    params.alpha2  = calculateAttenuation(
+        params.sig_2, params.eps_2, params.f0, params.eps_0, params.lam
+    );
+
+    // make sure wavespeeds and attenuation coefficients are finite
+    if (!std::isfinite(params.c_1) || !std::isfinite(params.c_2) ||
+        !std::isfinite(params.nu_1) || !std::isfinite(params.nu_2) ||
+        !std::isfinite(params.alpha1) || !std::isfinite(params.alpha2))
+        throw std::runtime_error("Invalid material parameters: derived wave speeds or attenuation are not finite.");
+
+}
+
+
+// parse simulation parameter from JSON file and return param struct
+__host__ SimulationParameters parseSimulationParameters(const std::string& filename) {
+    std::ifstream file(filename);
+    
+    // check if file was able to be opened
+    if (!file.is_open()) {
+        throw std::ios_base::failure("Could not open JSON file: " + filename);
+    }
+
+    // make sure json can be parsed successfully
+    json j;
+    try {file >> j;} catch (const json::exception& e) {
+        throw std::runtime_error("Invalid JSON in '" + filename + "': " + e.what());
+    }
+    if (!j.is_object()) {
+        throw std::runtime_error("Invalid parameter file '" + filename + "': the JSON root must be an object.");
+    }
+
+    SimulationParameters params;
+
+    ParseSourceParameters(j, params);
+    ParseScatterParameters(j, params);
+    ParseMaterialParameters(j, params);
+    ParseWindowParameters(j, params);
+    ParseProcessingParameters(j, params);
+
+    ComputeParameters(j, params);
     
     return params;
 }
@@ -852,6 +907,19 @@ namespace {
 
     }
 
+    // helper to parse floats over columns
+    void parseFloatColumns(
+        const std::vector<std::string>& fields,
+        int startColumn, int count, float* const* outputs, int row,
+        const char* fileType, int lineNumber
+    ) {
+        for (int i = 0; i < count; ++i) {
+            outputs[i][row] = parseFiniteFloat(
+                fields[startColumn + i], fileType, lineNumber, startColumn + i + 1
+            );
+        }
+    }
+
 } // namespace
 
 
@@ -911,11 +979,9 @@ __host__ void loadFacetFile(FILE *file, const int totfacets,
             // how to split/define fields
             requireFieldCount(fields, 12, "Facet file", line);
             // how to parse each field
-            for (int col = 0; col < 12; ++col) {
-                columns[col][row] = parseFiniteFloat(
-                    fields[col], "Facet file", line, col + 1
-                );
-            }
+            parseFloatColumns(
+                fields, 0, 12, columns, row, "Facet file", line
+            );
         }
     );
 }
@@ -1069,20 +1135,9 @@ __host__ void loadAttenPrismFile(FILE* file, const int nPrisms,
             }
 
             // attenuation calculation
-            const float eps_pp = conductivity / (2.0f * PI * par.f0 * par.eps_0);
-            float alpha = std::sqrt(
-                1.0f + (eps_pp / par.eps_2) *
-                (eps_pp / par.eps_2)) - 1.0f;
-            alpha = std::sqrt(0.5f * par.eps_2 * alpha);
-            alpha = (alpha * 2.0f * PI) / par.lam;
-
-            // make sure attenuation is valid
-            if (!std::isfinite(alpha)) {
-                throw std::runtime_error("Attenuation geometry line " +
-                    std::to_string(line) + ": calculated attenuation is not finite.");
-            }
-
-            h_alphas[row] = alpha;
+            h_alphas[row] = calculateAttenuation(
+                conductivity, par.eps_2, par.f0, par.eps_0, par.lam
+            );
         }
     );
 }
