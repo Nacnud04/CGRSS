@@ -109,6 +109,103 @@ To understand how to construct each simulator input, refer to the `UNIT_TEST` ex
 `--end {i}`: Trace index to end simulation at.
 
 
+## Simulation Configuration
+The `INPUT_PARAMETERS.json` file contains all the configuration information for the radar system, surface, subsurface and simulation method. You can create this file either using the provided python utility (`param_gen.py`) with preconfigured settings, or specify each parameter manually.
+
+### Creating the Parameter File Using `param_gen.py`
+The example below shows a basic example of how to use the parameter generation utility. It specifies domain parameters (`domainpar`), receiver parameters (`recpar`), source parameters (`sourcepar`), and processing parameters (`otherpar`). Then, a preconfigured radar system `REASON_VHF`, and material permittivity `planetary_ice` are specified. The parameters are then exported into a json.
+```python
+import param_gen       as pg
+
+domainpar = {
+    "fs": 2.5,                         # facet size                 [m] 
+}
+
+recpar = {
+    "rx_window_m": 1.25e3,             # receive window size [m]
+    "rx_sample_rate": 60e6,            # receive sample rate [Hz]
+    "rx_window_position_file": "inputs/rx_window_positions.txt",
+}
+
+sourcepar = {
+    "ns": 250,                         # source count               [.]
+    "source_path_file": "inputs/source_path.txt",
+    "aperture": 70,                    # aperture size              [deg]
+}
+
+otherpar = {
+    "lossless": True,                  # simulate ignoring losses
+    "disable_surface": True,           # disable the surface return
+}
+
+# covert into one large dictionary, using the following presets:
+#    radar system: REASON_VHF
+# bulk subsurface: planetary_ice
+params = pg.gen_params("REASON_VHF", "planetary_ice", domainpar, recpar, sourcepar, par=otherpar)
+
+# export parameters into a json file
+pg.export_params(params, f"params")
+```
+
+### Creating the Parameter File Manually
+You can alternatively export a python dictionary as a json file. `pg.export_params()` is used to export the dictionary. The python snippet below demonstrates this:
+```python
+import param_gen       as pg
+params = {
+    # specify your simulation parameters here...
+}
+pg.export_params(params, "params")
+```
+
+A table of all the parameters, their meanings and default values is below, orgnanized by how it would be input into `pg.gen_params()`.
+
+**Source Parameters**
+
+To begin, radar system parameters should be familiar and include the following:
+| name | Required/Optional | Default | Units | Description |
+|------|-------------------|---------|-------|-------------|
+| frequency | Required | | Hz | Center frequency for transmit |
+| bandwidth | Required | | Hz | Bandwidth of transmit chirp |
+| power | Required |  | W | Transmit power at the antenna |
+| surface_gain | Required |  | dB | Antenna gain to the surface |
+| subsurface_gain | Required |  | dB | Antenna gain for the subsurface | 
+
+*surface_gain* describes the transmit antenna gain applied to the surface. The *subsurface gain* is the same, but exclusively applied to the subsurface. For a realistic sim, these should almost always be kept the exact same except when wanting to do a simulation which extracts or isolates certain portions of the surface and subsurface. Alternatively a `gain_pattern_file` can be specified which enables the surface and subsurface gain to be unique for each trace.
+
+We also include a *processing aperture* this is **not** the synthetic aperture. Instead, this is an aperture which describes how wide of an angular region to receive returns from about the source normal. 
+
+| name | Required/Optional | Default | Units | Description |
+|------|-------------------|---------|-------|-------------|
+| aperture | Required |  | deg | Edge of the simulated domain in terms of degrees from nadir |
+
+You can either specify a `source_path_file` describing the path of the source spatially in x,y,z coordinates, or use a linear path with even spacing through variables `sy`, `sz`, `sx0`, `sdx` and `ns`.
+
+| name | Required/Optional | Default | Units | Description |
+|------|-------------------|---------|-------|-------------|
+| source_path_file | Optional | NONE | | File which specifies x,y,z coordinate and normal vector for each source/transmit location | 
+| sy | Optional | | m | Constant Y coordinate for the linear source path |
+| sz | Optional | | m | Constant Z coordinate for the linear source path | 
+| sx0 | Optional | | m | Starting X coordiante for the linear source path | 
+| sdx | Optional | | m | Spacing along the X axis between each source location |
+| ns  | Optional | | . | Number of sources along the X axis |
+
+The source normal multiplier is multiplied onto the source path file. This allows for flipping of the source normal if necessary.
+
+| name | Required/Optional | Default | Units | Description |
+|------|-------------------|---------|-------|-------------|
+| source_normal_multiplier | Optional | 1.0 | . | Scalar applied to the normal vector fo each source |
+
+During simulation the count of facets within the processing aperture need to be estimated for accurate memory allocation. The altitude parameter is used to do this. This isn't essential over flat +Z normal surfaces, but helps with more complex scenarios.
+
+| name | Required/Optional | Default | Units | Description |
+|------|-------------------|---------|-------|-------------|
+| altitude | Optional |  | m | Estimated altitude of the source over surface nadir |
+
+Finally, the transmit chirp can be windowed, defined through the `chirp_window` parameter. Windowing options include `none`, `blackman`, `blackman_exact`, `nuttall`, `blackman_nuttall`.
+
+
+
+
 ## Project Structure
 
 - **src/** — Main simulator code
