@@ -161,7 +161,7 @@ A table of all the parameters, their meanings and default values is below, orgna
 
 **Source Parameters**
 
-To begin, radar system parameters should be familiar and include the following:
+To start, necessary radar system parameters include:
 | name | Required/Optional | Default | Units | Description |
 |------|-------------------|---------|-------|-------------|
 | frequency | Required | | Hz | Center frequency for transmit |
@@ -204,6 +204,55 @@ During simulation the count of facets within the processing aperture need to be 
 Finally, the transmit chirp can be windowed, defined through the `chirp_window` parameter. Windowing options include `none`, `blackman`, `blackman_exact`, `nuttall`, `blackman_nuttall`.
 
 
+**Surface Parameters**
+
+These parameters can be descibed as the following:
+| name | Required/Optional | Default | Units | Description |
+|------|-------------------|---------|-------|-------------|
+| fs | Required | | m | Facet side length |
+| target_size | Optional | | m | Target side length (same as facets if left undefined) |
+| rerad_funct | Required | | | Integer specifying which target reradiation pattern to use. 1.0 is equivalent to a facet reradiation pattern |
+| buff | Optional | 1.1 | . | Buffer factor for illuminated facet count estimate | 
+| rms_height | Optional | 0.0 | m | RMS height at the sub-facet scale |
+| roughness_model | Optional | simple_backscatter | | What model to use to capture coherent loss due to surface RMS height |
+
+
+**Material Parameters**
+
+These parameters can be descibed as the following:
+| name | Required/Optional | Default | Units | Description |
+|------|-------------------|---------|-------|-------------|
+| eps_1 | Required | | . | Relative permittivity of upper media |
+| eps_2 | Required | | . | Relative permittivity of subsurface media |
+| sig_1 | Required | | S/m | Conductivity of upper media | 
+| sig_2 | Required | | S/m | Conductivity of subsurface media |
+| attenuation_geometry_file | Optional | NONE | | File containing attenuative prism geometries |
+
+
+**Window Parameters**
+
+These define the receive window start, size, sampling rate, etc:
+| name | Required/Optional | Default | Units | Description |
+|------|-------------------|---------|-------|-------------|
+| rx_sample_rate | Required | | Hz | Receiver sampling rate |
+| rx_window_m    | Required | | m | Receive window size in fast time |
+| rx_window_offset_m | Optional | | m | Receive window starting point in meters
+| rx_window_position_file | Optional | NONE | | File specifying a unique value of rx_window_m for each source position. This can be used to keep the surface within the range window when varying in altitude |
+
+
+**Processing parameters**
+
+
+These control relative settings for how the final trace is computed:
+| name | Required/Optional | Default | Description |
+|------|-------------------|---------|-------------|
+| convolution | Optional | True | Compute final echo using phasor trace method |
+| convolution_linear | Optional | True | When convolution=True use a linear convolution instead of a circular convolution |
+| lossless | Optional | False | Simulate neglecting attenuation, roughness losses, or reflectivity. Geometric falloff and facet gains are still included |
+| disable_surface | Optional | False | Simulate but remove the surface return from the final radargram to just see the subsurface response. The impact of the surface refraction is still captured in the simulation, even when set to true. |
+| fresnel | Optional | False | Limit simulation to just the Fresnel zone |
+| coherent_incoherent_output | Optional | False | Provide a surface ensemble to the simulator and it returns a output in terms of coherent and incoherent power instead of the total power in terms of real and imaginary components | 
+| debug_surface | Optional | False | Testing mode. Provides lots of intermediate files to debug simulations | 
 
 
 ## Project Structure
